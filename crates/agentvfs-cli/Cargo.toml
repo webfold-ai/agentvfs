@@ -1,0 +1,24 @@
+[package]
+name = "agentvfs-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "CLI for agentvfs — run bash-subset commands against a unified VFS, snapshot/restore, (FUSE) mount."
+publish = false
+
+[[bin]]
+name = "agentvfs"
+path = "src/main.rs"
+
+[dependencies]
+agentvfs = { workspace = true, features = ["disk", "config"] }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

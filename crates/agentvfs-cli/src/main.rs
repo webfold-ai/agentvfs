@@ -1,0 +1,90 @@
+//! `agentvfs` CLI — run bash-subset commands against a unified VFS, (FUSE) mount it, snapshot/restore.
+//!
+//! v1: mounts are given as repeatable `--mount /path=spec` flags (`ram`, `disk:/host/root`). A
+//! workspace-config TOML, the remote resources (`s3:`/`github:`/`lakehouse:`/`mem:`/`tools:` — each
+//! behind a cargo feature), the FUSE mount, and snapshot/restore are TODO — see the repo README.
+
+use agentvfs::{resources::RamResource, Workspace};
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use std::sync::Arc;
+
+#[derive(Parser)]
+#[command(name = "agentvfs", version, about = "A unified virtual filesystem for AI agents")]
+struct Cli {
+    /// Mount a resource: `--mount /path=ram` or `--mount /repo=disk:/abs/host/dir`. Repeatable.
+    #[arg(long = "mount", value_name = "PATH=SPEC")]
+    mounts: Vec<String>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run a bash-subset command line against the workspace (e.g. `cat /repo/README.md | wc -l`).
+    Run { cmdline: String },
+    /// Print the mount table.
+    Info,
+    /// (TODO) Expose the workspace as a real FUSE filesystem at PATH (needs the `fuse` feature).
+    Mount { path: String },
+    /// (TODO) Snapshot the workspace tree to a tar at PATH.
+    Snapshot { path: String },
+    /// (TODO) Restore a workspace tree from a tar at PATH.
+    Restore { path: String },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr) // keep stdout clean for command output
+        .init();
+    let cli = Cli::parse();
+
+    let mut ws = Workspace::new();
+    if cli.mounts.is_empty() {
+        ws = ws.mount("/", Arc::new(RamResource::new())); // a bare RAM scratch by default
+    }
+    for m in &cli.mounts {
+        let (at, spec) = m.split_once('=').with_context(|| format!("bad --mount (want PATH=SPEC): {m}"))?;
+        ws = ws.mount(at, build_resource(spec)?);
+    }
+
+    match cli.cmd {
+        Cmd::Run { cmdline } => {
+            let out = ws.execute(&cmdline).await?;
+            if let Some(p) = out.redirected_to {
+                tracing::info!(path = %p.as_str(), bytes = out.stdout.len(), "wrote");
+            } else {
+                use std::io::Write;
+                std::io::stdout().write_all(&out.stdout).context("writing stdout")?;
+            }
+        }
+        Cmd::Info => {
+            use std::io::Write;
+            let mut o = std::io::stdout();
+            for mp in ws.mountpoints() {
+                let (r, _) = ws.resolve(&mp)?;
+                writeln!(o, "{}\t{}", mp.as_str(), r.id()).context("write")?;
+            }
+        }
+        Cmd::Mount { path } => anyhow::bail!("`agentvfs mount {path}` not implemented yet — rebuild with `--features fuse` once the FUSE bridge (the `fuser` crate) is wired"),
+        Cmd::Snapshot { path } => anyhow::bail!("`agentvfs snapshot {path}` not implemented yet — see Workspace::snapshot (TODO: the `tar` dep)"),
+        Cmd::Restore { path } => anyhow::bail!("`agentvfs restore {path}` not implemented yet — see Workspace::restore"),
+    }
+    Ok(())
+}
+
+fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
+    match spec.split_once(':') {
+        None if spec == "ram" => Ok(Arc::new(RamResource::new())),
+        #[cfg(feature = "disk")]
+        Some(("disk", root)) => Ok(Arc::new(agentvfs::resources::DiskResource::new(root))),
+        // s3:/github:/lakehouse:/mem:/tools: — TODO, each behind its cargo feature
+        _ => anyhow::bail!(
+            "unknown mount spec `{spec}` — supported in this build: `ram`{}. The remote resources \
+             (s3/github/lakehouse/mem/tools) are TODO and feature-gated; see the README.",
+            if cfg!(feature = "disk") { ", `disk:/host/root`" } else { "" }
+        ),
+    }
+}

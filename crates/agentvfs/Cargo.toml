@@ -1,0 +1,37 @@
+[package]
+name = "agentvfs"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "A unified virtual filesystem for AI agents — mount many backends (RAM/Disk/S3/GitHub/lakehouse/mem/MCP-tools) under one tree; agents touch all of them with bash (cat/grep/cp/jq/pipes). A Rust take on the strukto-ai/mirage idea, adapted to the platform."
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+glob = { workspace = true }
+# feature-gated backends + surfaces:
+reqwest = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+
+[features]
+default = ["disk"]
+disk = []                       # the local-dir Resource (real)
+s3 = ["dep:reqwest"]            # S3-compatible Resource (RustFS/R2/Wasabi/SeaweedFS) — stub
+github = ["dep:reqwest"]        # mount a repo's tree as files — stub
+lakehouse = ["dep:reqwest"]     # mount the Iceberg lakehouse via Spice (cat .parquet => SQL) — stub
+mem = ["dep:reqwest"]           # mount the `mem` memory layer — stub
+ferrousgate = ["dep:reqwest"]   # mount the MCP tool catalog as files — stub
+config = ["dep:toml"]           # parse a workspace mount-config TOML
+fuse = []                       # `agentvfs mount` — expose the workspace as a real FUSE fs (stub; needs `fuser`)
+mcp = []                        # expose the workspace as an MCP server (stub; needs `rmcp`)
+
+[lints]
+workspace = true

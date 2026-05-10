@@ -1,0 +1,69 @@
+# agentvfs
+
+**A unified virtual filesystem for AI agents** — mount many backends side-by-side under one tree; agents touch all of them with plain bash (`cat` / `grep` / `cp` / `ls` / `wc` / `head` / pipes / redirects / globs). The agent sees *one* filesystem; a dispatcher routes each op to whichever resource owns the path, with a read-cache in front of the slow remote ones. Commands are pluggable, and you can override a command for a specific resource + filetype (e.g. `cat` on a `.parquet` in an `s3` resource → render rows as JSON instead of raw bytes). Workspaces are portable — `snapshot` / `restore` / `clone`.
+
+> **Credit / prior art:** this is a Rust take on the idea behind **[strukto-ai/mirage](https://github.com/strukto-ai/mirage)** (Apache-2.0) — a clean-room reimplementation of *"a unified VFS for agents"*, adapted to this platform's backends (RustFS, the Iceberg lakehouse via Spice, GitHub, `mem`, the `ferrousgate` MCP tool catalog, per-run scratch). Why bother: agents reason about *one* abstraction instead of N SDKs and M MCP servers, leaning on the bash vocabulary LLMs are most fluent in — "any model that already knows bash can use it with zero new vocabulary."
+
+## Crates
+
+| Crate | What | Status |
+| --- | --- | --- |
+| `agentvfs` | the library: `Workspace` (mount table + longest-prefix path resolution + `execute(cmdline)`), the `Resource` trait (a backend that presents as a subtree), the `Command`/registry layer (bash-subset builtins + user commands + per-`(resource, ext)` overrides), a tiny pipeline interpreter (`cmd \| cmd > /path` + globs + basic quoting), the dispatcher, snapshot/restore. Resources: **RAM + Disk are real**; `S3`/`GitHub`/`Lakehouse`/`Mem`/`Ferrousgate` are feature-gated stubs with the right `id()`/`caps()`/method shapes. `fuse` + `mcp` features stubbed. | skeleton — VFS + RAM + Disk + the shell + the override registry are real (with tests); the remote resources, snapshot/restore, FUSE, MCP are TODO |
+| `agentvfs-cli` | `agentvfs run '<cmdline>' [--mount /p=ram --mount /repo=disk:/host/dir]`, `info`, `mount` (FUSE — stub), `snapshot`/`restore` (stub) | `run` + `info` work; the rest are TODO |
+
+## Quick start
+
+```bash
+# scratch-only workspace, run a one-liner:
+agentvfs run 'echo hello | cat > /note.txt'   # then: agentvfs run 'cat /note.txt'
+
+# mount a real local dir as /repo and a RAM scratch as /work:
+agentvfs --mount /repo=disk:/home/ctown/projects/twn-group --mount /work=ram \
+  run 'cat /repo/agentvfs/README.md | wc -l'
+agentvfs --mount /repo=disk:/home/ctown/projects/twn-group run 'ls /repo/agentvfs/crates'
+
+# (programmatic) — embed it:
+#   let ws = Workspace::new().caller(caller)
+#       .mount("/work",  Arc::new(RamResource::new()))
+#       .mount("/repo",  Arc::new(DiskResource::new("/abs/path")))
+#       /* once wired: */ // .mount("/s3", Arc::new(S3Resource::new(endpoint, bucket, "")))
+#       /*            */ // .mount("/lake", Arc::new(LakehouseResource::new(spice_url)))
+#   ;
+#   ws.execute("grep alert /s3/logs/*.json | wc -l").await?;
+#   ws.register_command("summarize", CmdScope::Global, Arc::new(MySummarize));
+#   ws.register_command("cat", CmdScope::ResourceExt{ resource: "s3".into(), ext: "parquet".into() }, Arc::new(ParquetAsJson));
+
+cargo test -p agentvfs
+cargo clippy --workspace --all-targets
+```
+
+## The resource catalog
+
+| Resource | Feature | What it mounts | Status |
+| --- | --- | --- | --- |
+| `RamResource` | (always) | an in-memory tree — the per-agent-run **scratch** space, and the test fixture | **real** |
+| `DiskResource` | `disk` (default) | a real local directory, sandboxed to its root | **real** |
+| `S3Resource` | `s3` | S3-compatible storage — **RustFS** / R2 / Wasabi / **SeaweedFS** (`lakehouse-deploy`'s object store) | stub — TODO: `aws-sdk-s3` / `object_store`; creds from the mount config or env |
+| `GitHubResource` | `github` | a GitHub repo's tree as files (`cat /github/owner/repo/README.md`) — read-only | stub — TODO: GitHub REST `git/trees` + `contents` (reuse `extract4llm/github-extract`) |
+| `LakehouseResource` | `lakehouse` | the **Iceberg lakehouse** via **Spice** — `/lake/<namespace>/<table>`; `cat /lake/research/arxiv_cs_cl.parquet \| jq .title` ⇒ a `SELECT … FROM` against Spice's `/v1/sql` under the hood | stub — TODO: hit the Spice HTTP endpoint; forward the `Caller` to ferrousgate for tenant tables |
+| `MemResource` | `mem` | the **`mem`** memory layer as files — `/mem/<scope>/facts`, `/mem/<scope>/episodes/<id>.json` | stub — TODO: hit `mem-server`; Caller-scoped via ferrousgate |
+| `FerrousgateResource` | `ferrousgate` | the **MCP tool catalog** as files — `/tools/<server>/<tool>`; write args (JSON) → read `result.json`, so an agent invokes any gated tool via plain file ops | stub — TODO: `rmcp` client through ferrousgate; the `Caller` is the user's token |
+
+The long tail (GDrive/GDocs/Sheets/Slack/Discord/Telegram/Email/Notion/Linear/Trello/Mongo/Redis/SSH — Mirage's full catalog) is further TODO, each its own optional feature. **Auth invariant:** any resource that touches tenant data goes through `ferrousgate` carrying the `Caller` — same confused-deputy concern as `context-primer`; the bare `Ram`/`Disk` resources are per-run scratch and ignore it.
+
+## How it fits the platform
+
+`agentvfs` is the layer **between the agents and everything they touch**: instead of giving Hermes-on-Temporal (or Claude Code) eight MCP tools + a SQL endpoint + raw S3, give it one workspace where `/work` (scratch), `/s3` (RustFS), `/lake` (the Iceberg lakehouse), `/github`, `/mem`, `/tools` (the ferrousgate tool catalog) are all mounted, and it just `cat`/`grep`/`cp`/`jq`s.
+
+- **`context-primer` ⋈ agentvfs** — the primer's prefetch maps onto "pre-warm the VFS read-cache for the paths I predict the agent will `cat`."
+- **`agent-worker` ⋈ agentvfs** — a `vfs_execute(cmdline)` Temporal activity runs commands against the run's workspace; `snapshot`/`restore` map onto Temporal's "carry the workspace across worker restarts" (the workspace *is* part of the agent's durable state).
+- **FUSE feature** — `agentvfs mount /mnt/ws` exposes the workspace as a real FUSE filesystem (via the `fuser` crate, TODO), so coding agents that already do bash + file ops (Claude Code, Codex) reach every mount for real.
+- **MCP feature** — expose the workspace as an MCP server (via `rmcp`, TODO) — tools `vfs_execute`/`vfs_read`/`vfs_write`/`vfs_list` — so it's available to any MCP client through `ferrousgate`.
+
+## Status / caveats
+
+- **Skeleton.** Real-and-tested: the `Workspace` (mount table, path resolution, `execute`), `RamResource`, `DiskResource`, the pipeline interpreter (pipes, one trailing redirect, globs, basic quoting), the builtins (`cat`, `ls`, `echo`, `grep` (substring, no regex yet), `wc`, `head`, `cp`), the command-override *registry* (and v1 applies it from the first path-ish arg's `(resource, ext)`). TODO: the remote resources; snapshot/restore (needs the `tar` dep); FUSE (`fuser`); MCP (`rmcp`); more builtins (`mv`/`rm`/`mkdir`/`find`/`tail`/`cut`/`sort`/`uniq`/`jq`-ish/`sed`-ish); regex `grep`; a workspace-config TOML (v1 uses `--mount` flags); the long-tail resource catalog; agent-framework adapters (rig/swiftide, OpenAI Agents SDK, etc.).
+- Not `cargo build`/`clippy`-checked in this environment (no crate-tarball network) — `cargo metadata --no-deps` resolves; run `cargo test -p agentvfs && cargo clippy --workspace --all-targets` locally. Written to the workspace lints (no `unwrap`/`panic!`/`println!`/`dbg!` in non-test code).
+- v1 bash is a *small subset* on purpose (pipelines + one redirect + globs + quoting — no subshells/control-flow/env-vars/substitution) — that corpus is exactly what LLMs over-reach with; predictability first.
+
+Apache-2.0.

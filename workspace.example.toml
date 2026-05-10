@@ -1,0 +1,11 @@
+# Example workspace mount config (DESIGN — config-file loading is TODO; the CLI v1 uses `--mount /p=spec` flags).
+# Each mountpoint -> a resource spec. Remote resources need their cargo feature enabled at build time.
+
+[mounts]
+"/work"   = { type = "ram" }
+"/repo"   = { type = "disk", root = "/home/ctown/projects/twn-group" }
+# "/s3"   = { type = "s3", endpoint = "http://rustfs:9000", bucket = "lakehouse", key_prefix = "" }   # needs `--features s3`
+# "/github" = { type = "github", owner = "sanguinehost", repo = "agentvfs", ref = "main" }            # needs `--features github`
+# "/lake" = { type = "lakehouse", spice_url = "http://spiced:8090" }                                  # needs `--features lakehouse`
+# "/mem"  = { type = "mem", mem_url = "http://mem-server:7785" }                                       # needs `--features mem`
+# "/tools" = { type = "ferrousgate", gate_url = "https://gate.tasmanian.cloud" }                       # needs `--features ferrousgate`
