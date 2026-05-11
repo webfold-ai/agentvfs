@@ -56,7 +56,7 @@ impl Default for RamResource {
 
 #[async_trait]
 impl Resource for RamResource {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "ram"
     }
     fn caps(&self) -> Caps {
@@ -209,7 +209,7 @@ mod disk {
 
     #[async_trait]
     impl Resource for DiskResource {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "disk"
         }
         fn caps(&self) -> Caps {
@@ -352,7 +352,7 @@ mod s3 {
 
     #[async_trait]
     impl Resource for S3Resource {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "s3"
         }
         fn caps(&self) -> Caps {
@@ -544,7 +544,7 @@ mod github {
 
     #[async_trait]
     impl Resource for GitHubResource {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "github"
         }
         fn caps(&self) -> Caps {
@@ -688,7 +688,7 @@ mod lakehouse {
 
     #[async_trait]
     impl Resource for LakehouseResource {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "lakehouse"
         }
         fn caps(&self) -> Caps {
@@ -880,7 +880,7 @@ mod mem {
 
     #[async_trait]
     impl Resource for MemResource {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "mem"
         }
         fn caps(&self) -> Caps {
@@ -1110,7 +1110,7 @@ mod ferrousgate {
 
     #[async_trait]
     impl Resource for FerrousgateResource {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "tools"
         }
         fn caps(&self) -> Caps {

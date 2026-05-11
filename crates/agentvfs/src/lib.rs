@@ -165,8 +165,8 @@ impl Caps {
 /// for tenant data — by forwarding the [`Caller`] to ferrousgate).
 #[async_trait]
 pub trait Resource: Send + Sync {
-    /// Short id, e.g. `"s3"`, `"github"`, `"ram"` — used for command overrides + diagnostics.
-    fn id(&self) -> &str;
+    /// Short, fixed id, e.g. `"s3"`, `"github"`, `"ram"` — used for command overrides + diagnostics.
+    fn id(&self) -> &'static str;
     fn caps(&self) -> Caps;
 
     async fn stat(&self, path: &VPath, caller: &Caller) -> Result<Metadata>;
