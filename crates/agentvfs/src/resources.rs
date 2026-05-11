@@ -789,11 +789,212 @@ mod lakehouse {
 stub_resource!("mem", MemResource, "mem", Caps::full(), "the mem memory layer",
     fields { mem_url: String });
 
-// Ferrousgate: the MCP tool catalog as files — `/tools/<server>/<tool>`; write args (JSON) → read
-// `result.json`. Lets an agent invoke any gated tool via plain file ops.
-// TODO: speak MCP (`rmcp` client) through ferrousgate; the Caller is the user's token.
-stub_resource!("ferrousgate", FerrousgateResource, "tools", Caps { read: true, write: true, list: true, mkdir: false, remove: false, rename: false }, "the ferrousgate MCP tool catalog",
-    fields { gate_url: String });
+// Ferrousgate: the MCP tool catalog as files — `/<tool>/args.json` (write JSON args) → invoke →
+// `/<tool>/result.json` (read result). Real, behind the `ferrousgate` feature — hand-rolled MCP
+// JSON-RPC over reqwest (same wire shape as `agent-worker::FerrousgateClient::call_tool`). The
+// `Caller`'s `token` is forwarded as the per-request `Authorization: Bearer` — confused-deputy
+// stop: ferrousgate's per-caller `tools/call` authz check is what gates each invocation.
+#[cfg(feature = "ferrousgate")]
+pub use ferrousgate::FerrousgateResource;
+
+#[cfg(feature = "ferrousgate")]
+mod ferrousgate {
+    use super::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
+    use anyhow::Context;
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use serde::Deserialize;
+    use std::collections::HashMap;
+    use tokio::sync::Mutex;
+
+    const USER_AGENT: &str = "agentvfs/0.1 (+https://tasmanian.cloud)";
+
+    /// Mount the ferrousgate MCP tool catalogue as a subtree:
+    /// - `/`                          — list tools (one dir per tool, named after MCP `tool.name`)
+    /// - `/<tool>`                    — `args.json` + (after a write) `result.json`
+    /// - `write(/<tool>/args.json)`   — POST `tools/call` with the JSON, stash the result
+    /// - `read(/<tool>/result.json)`  — return the stashed result of the most recent write
+    ///
+    /// Stateful by necessity (write → invoke → read pattern): an internal `Mutex<HashMap<tool_name,
+    /// result>>` holds the most-recent result per tool. For concurrent invocations of the same tool
+    /// from one workspace, serialise by writing under distinct paths (e.g. `/<tool>/<run_id>/args.json`
+    /// — TODO; v1 keys only on `<tool>`).
+    pub struct FerrousgateResource {
+        http: reqwest::Client,
+        /// `{gate_url}/mcp` is the JSON-RPC endpoint (streamable-HTTP transport).
+        gate_url: String,
+        /// Most recent `tools/call` result per tool name. Wiped per write.
+        inflight: Mutex<HashMap<String, serde_json::Value>>,
+    }
+
+    impl FerrousgateResource {
+        pub fn new(gate_url: impl Into<String>) -> Result<Self> {
+            let http = reqwest::Client::builder().user_agent(USER_AGENT).build().context("building reqwest client for ferrousgate")?;
+            Ok(Self { http, gate_url: gate_url.into(), inflight: Mutex::new(HashMap::new()) })
+        }
+
+        fn mcp_url(&self) -> String {
+            format!("{}/mcp", self.gate_url.trim_end_matches('/'))
+        }
+
+        /// MCP `tools/list` → the available tool names. Auth = the Caller's bearer if provided
+        /// (ferrousgate filters `tools/list` per-caller via SpiceDB `lookup_resources`); without a
+        /// token, returns the public set (likely empty in production).
+        async fn list_tools(&self, caller: &Caller) -> Result<Vec<String>> {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {},
+            });
+            let resp = self.bearer(self.http.post(self.mcp_url()), caller).json(&body).send().await.with_context(|| format!("POST {} (tools/list)", self.mcp_url()))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                anyhow::bail!("ferrousgate {status} on tools/list: {}", text.trim());
+            }
+            let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing tools/list response: {}", text.chars().take(200).collect::<String>()))?;
+            if let Some(e) = v.get("error") {
+                anyhow::bail!("MCP error on tools/list: {e}");
+            }
+            let tools = v.pointer("/result/tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+            Ok(tools.into_iter().filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(str::to_owned)).collect())
+        }
+
+        /// MCP `tools/call` → return the `result` envelope.
+        async fn call_tool(&self, tool: &str, args: serde_json::Value, caller: &Caller) -> Result<serde_json::Value> {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(1),
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args },
+            });
+            let resp = self.bearer(self.http.post(self.mcp_url()), caller).json(&body).send().await.with_context(|| format!("POST {} (tools/call {tool})", self.mcp_url()))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if status.as_u16() == 401 {
+                anyhow::bail!("ferrousgate 401 on {tool}: caller token rejected or revoked");
+            }
+            if status.as_u16() == 403 {
+                anyhow::bail!("ferrousgate 403 on {tool}: caller not authorised");
+            }
+            if !status.is_success() {
+                anyhow::bail!("ferrousgate {status} on {tool}: {}", text.trim());
+            }
+            let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing tools/call response for {tool}"))?;
+            if let Some(e) = v.get("error") {
+                anyhow::bail!("MCP error on {tool}: {e}");
+            }
+            Ok(v.get("result").cloned().unwrap_or(v))
+        }
+
+        fn bearer(&self, req: reqwest::RequestBuilder, caller: &Caller) -> reqwest::RequestBuilder {
+            match caller.token.as_deref().filter(|t| !t.is_empty()) {
+                Some(t) => req.bearer_auth(t),
+                None => req,
+            }
+        }
+    }
+
+    /// Parse the path into a (tool, segment) tuple — segment is `"args.json"` / `"result.json"` /
+    /// `""` (the tool dir) / `None` for the root.
+    enum Parsed<'a> {
+        Root,
+        ToolDir(&'a str),
+        ToolFile(&'a str, &'a str), // (tool, "args.json" | "result.json")
+        Other,
+    }
+    fn parse(p: &VPath) -> Parsed<'_> {
+        let parts: Vec<&str> = p.as_str().trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+        match *parts.as_slice() {
+            [] => Parsed::Root,
+            [tool] => Parsed::ToolDir(tool),
+            [tool, file] if file == "args.json" || file == "result.json" => Parsed::ToolFile(tool, file),
+            _ => Parsed::Other,
+        }
+    }
+
+    #[async_trait]
+    impl Resource for FerrousgateResource {
+        fn id(&self) -> &str {
+            "tools"
+        }
+        fn caps(&self) -> Caps {
+            Caps { read: true, write: true, list: true, mkdir: false, remove: false, rename: false }
+        }
+
+        async fn stat(&self, p: &VPath, c: &Caller) -> Result<Metadata> {
+            match parse(p) {
+                Parsed::Root | Parsed::ToolDir(_) => Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }),
+                Parsed::ToolFile(_, _) => {
+                    let _ = c; // (tool existence check would require a tools/list — skipped; v1 trusts the path)
+                    Ok(Metadata { path: p.clone(), kind: FileKind::File, size: None, modified: None, content_type: Some("application/json".into()) })
+                }
+                Parsed::Other => anyhow::bail!("{}: not a tool path (expected /<tool> or /<tool>/{{args,result}}.json)", p.as_str()),
+            }
+        }
+
+        async fn list(&self, p: &VPath, c: &Caller) -> Result<Vec<DirEntry>> {
+            match parse(p) {
+                Parsed::Root => {
+                    let names = self.list_tools(c).await?;
+                    Ok(names.into_iter().map(|n| DirEntry { name: n, kind: FileKind::Dir, size: None }).collect())
+                }
+                Parsed::ToolDir(_) => Ok(vec![
+                    DirEntry { name: "args.json".into(), kind: FileKind::File, size: None },
+                    DirEntry { name: "result.json".into(), kind: FileKind::File, size: None },
+                ]),
+                _ => anyhow::bail!("{}: not a directory", p.as_str()),
+            }
+        }
+
+        async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
+            match parse(p) {
+                Parsed::ToolFile(tool, "result.json") => {
+                    let map = self.inflight.lock().await;
+                    let v = map.get(tool).cloned().unwrap_or(serde_json::Value::Null);
+                    let s = serde_json::to_string_pretty(&v).unwrap_or_default();
+                    Ok(Bytes::from(s + "\n"))
+                }
+                Parsed::ToolFile(_, "args.json") => Ok(Bytes::from_static(b"{}\n")),
+                _ => anyhow::bail!("{}: not a regular file (read /<tool>/result.json after writing /<tool>/args.json)", p.as_str()),
+            }
+        }
+
+        async fn write(&self, p: &VPath, data: Bytes, c: &Caller) -> Result<()> {
+            let Parsed::ToolFile(tool, "args.json") = parse(p) else {
+                anyhow::bail!("{}: write the tool args to /<tool>/args.json (the rest of the tree is read-only)", p.as_str());
+            };
+            let args: serde_json::Value = if data.is_empty() {
+                serde_json::Value::Object(serde_json::Map::new())
+            } else {
+                serde_json::from_slice(&data).with_context(|| format!("parsing {} as JSON args for {}", p.as_str(), tool))?
+            };
+            let result = self.call_tool(tool, args, c).await?;
+            let mut map = self.inflight.lock().await;
+            map.insert(tool.to_owned(), result);
+            Ok(())
+        }
+        async fn mkdir(&self, p: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: tool catalog has no mkdir — tools are discovered from ferrousgate's tools/list", p.as_str())
+        }
+        async fn remove(&self, p: &VPath, _r: bool, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: tool catalog has no remove — manage gated tools via ferrousgate / SpiceDB", p.as_str())
+        }
+        async fn rename(&self, from: &VPath, _to: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: tool catalog has no rename", from.as_str())
+        }
+    }
+
+    /// Permissive shape we'd ideally deserialise the `tools/list` response into; kept inline for now.
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)] // for future typed access — current code reads via Value pointers
+    struct ToolInfo {
+        name: String,
+        #[serde(default)]
+        description: Option<String>,
+    }
+}
 
 #[cfg(test)]
 mod tests {
