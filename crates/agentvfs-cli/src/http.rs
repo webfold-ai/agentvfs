@@ -61,7 +61,9 @@ struct ExecuteResponse {
 /// `/execute` requests first. No TLS (run behind a TLS-terminating proxy in production). Min — Node-free,
 /// pure Rust.
 pub async fn run(port: u16) -> Result<()> {
-    let token = std::env::var("AGENTVFS_HTTP_TOKEN").ok().filter(|s| !s.is_empty());
+    let token = std::env::var("AGENTVFS_HTTP_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty());
     if token.is_none() {
         tracing::warn!("AGENTVFS_HTTP_TOKEN not set — accepting all /execute requests (DEV ONLY; set it in production)");
     }
@@ -69,17 +71,36 @@ pub async fn run(port: u16) -> Result<()> {
         .route("/healthz", get(|| async { "ok" }))
         .route("/execute", post(execute))
         .with_state(AppState { token });
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.with_context(|| format!("binding 0.0.0.0:{port}"))?;
-    tracing::info!(port, "agentvfs serve listening (Ctrl-C / SIGTERM to drain + stop)");
-    axum::serve(listener, app).with_graceful_shutdown(crate::shutdown_signal()).await.context("serving")
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .with_context(|| format!("binding 0.0.0.0:{port}"))?;
+    tracing::info!(
+        port,
+        "agentvfs serve listening (Ctrl-C / SIGTERM to drain + stop)"
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(crate::shutdown_signal())
+        .await
+        .context("serving")
 }
 
-async fn execute(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<ExecuteRequest>) -> Result<Json<ExecuteResponse>, (StatusCode, String)> {
+async fn execute(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ExecuteRequest>,
+) -> Result<Json<ExecuteResponse>, (StatusCode, String)> {
     // Optional bearer on the orchestrator→agentvfs hop.
     if let Some(expected) = state.token.as_deref() {
-        let got = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|s| s.strip_prefix("Bearer ")).unwrap_or("");
+        let got = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or("");
         if got != expected {
-            return Err((StatusCode::UNAUTHORIZED, "missing/incorrect bearer token".into()));
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "missing/incorrect bearer token".into(),
+            ));
         }
     }
 
@@ -92,12 +113,20 @@ async fn execute(State(state): State<AppState>, headers: HeaderMap, Json(req): J
         ws = ws.mount("/", Arc::new(agentvfs::resources::RamResource::new()));
     } else {
         for (at, spec) in &req.mounts {
-            let resource = build_resource(spec).map_err(|e| (StatusCode::BAD_REQUEST, format!("bad mount {at}={spec}: {e:#}")))?;
+            let resource = build_resource(spec).map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    format!("bad mount {at}={spec}: {e:#}"),
+                )
+            })?;
             ws = ws.mount(at, resource);
         }
     }
 
-    let out = ws.execute(&req.cmdline).await.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
+    let out = ws
+        .execute(&req.cmdline)
+        .await
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
     Ok(Json(ExecuteResponse {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         redirected_to: out.redirected_to.map(|p| p.as_str().to_owned()),

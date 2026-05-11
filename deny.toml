@@ -3,7 +3,11 @@
 yanked = "deny"
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0"]
+# Permissive-only. The list is a superset for the feature-gated remote backends (`s3`/`github`/
+# `lakehouse`/`mem`/`ferrousgate` pull `reqwest`/`object_store`/…); the default build (`disk` only)
+# doesn't use all of them, so don't fail on an unused allowance.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "CDLA-Permissive-2.0"]
+unused-allowed-license = "allow"
 confidence-threshold = 0.9
 
 [bans]

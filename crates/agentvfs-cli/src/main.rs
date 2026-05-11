@@ -24,7 +24,11 @@ use tracing_subscriber::Layer as _;
 mod http;
 
 #[derive(Parser)]
-#[command(name = "agentvfs", version, about = "A unified virtual filesystem for AI agents")]
+#[command(
+    name = "agentvfs",
+    version,
+    about = "A unified virtual filesystem for AI agents"
+)]
 struct Cli {
     /// Mount a resource: `--mount /path=ram` or `--mount /repo=disk:/abs/host/dir`. Repeatable.
     #[arg(long = "mount", value_name = "PATH=SPEC")]
@@ -65,7 +69,9 @@ async fn main() -> Result<()> {
         ws = ws.mount("/", Arc::new(RamResource::new())); // a bare RAM scratch by default
     }
     for m in &cli.mounts {
-        let (at, spec) = m.split_once('=').with_context(|| format!("bad --mount (want PATH=SPEC): {m}"))?;
+        let (at, spec) = m
+            .split_once('=')
+            .with_context(|| format!("bad --mount (want PATH=SPEC): {m}"))?;
         ws = ws.mount(at, build_resource(spec)?);
     }
 
@@ -103,31 +109,45 @@ async fn main() -> Result<()> {
 /// `OTEL_EXPORTER_OTLP_ENDPOINT` is set — an OTLP/HTTP batch span exporter. Returns the tracer
 /// provider, if any, so `main` can `shutdown()` it (flush) on the way out.
 fn init_telemetry() -> Option<opentelemetry_sdk::trace::TracerProvider> {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,agentvfs=debug".into());
-    let fmt = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).boxed();
-    let provider: Option<opentelemetry_sdk::trace::TracerProvider> = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
-        .ok()
-        .filter(|e| !e.trim().is_empty())
-        .and_then(|endpoint| {
-            let service = std::env::var("OTEL_SERVICE_NAME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "agentvfs".to_owned());
-            let exporter = opentelemetry_otlp::SpanExporter::builder()
-                .with_http()
-                .with_endpoint(format!("{}/v1/traces", endpoint.trim_end_matches('/')))
-                .build()
-                .ok()?; // exporter-build failure ⇒ run without trace export
-            let resource = opentelemetry_sdk::Resource::new([opentelemetry::KeyValue::new("service.name", service)]);
-            let p = opentelemetry_sdk::trace::TracerProvider::builder()
-                .with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
-                .with_resource(resource)
-                .build();
-            opentelemetry::global::set_tracer_provider(p.clone());
-            Some(p)
-        });
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,agentvfs=debug".into());
+    let fmt = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .boxed();
+    let provider: Option<opentelemetry_sdk::trace::TracerProvider> =
+        std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .ok()
+            .filter(|e| !e.trim().is_empty())
+            .and_then(|endpoint| {
+                let service = std::env::var("OTEL_SERVICE_NAME")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "agentvfs".to_owned());
+                let exporter = opentelemetry_otlp::SpanExporter::builder()
+                    .with_http()
+                    .with_endpoint(format!("{}/v1/traces", endpoint.trim_end_matches('/')))
+                    .build()
+                    .ok()?; // exporter-build failure ⇒ run without trace export
+                let resource = opentelemetry_sdk::Resource::new([opentelemetry::KeyValue::new(
+                    "service.name",
+                    service,
+                )]);
+                let p = opentelemetry_sdk::trace::TracerProvider::builder()
+                    .with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
+                    .with_resource(resource)
+                    .build();
+                opentelemetry::global::set_tracer_provider(p.clone());
+                Some(p)
+            });
     let otel_layer = provider.as_ref().map(|p| {
         use opentelemetry::trace::TracerProvider as _;
         tracing_opentelemetry::layer().with_tracer(p.tracer("agentvfs"))
     });
-    tracing_subscriber::registry().with(filter).with(fmt).with(otel_layer).init();
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt)
+        .with(otel_layer)
+        .init();
     provider
 }
 
@@ -161,25 +181,55 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
         #[cfg(feature = "disk")]
         Some(("disk", root)) => Ok(Arc::new(agentvfs::resources::DiskResource::new(root))),
         #[cfg(feature = "s3")]
-        Some(("s3", config)) => Ok(Arc::new(parse_s3(config).with_context(|| format!("building s3 resource from `{spec}`"))?)),
+        Some(("s3", config)) => {
+            Ok(Arc::new(parse_s3(config).with_context(|| {
+                format!("building s3 resource from `{spec}`")
+            })?))
+        }
         #[cfg(feature = "github")]
-        Some(("github", config)) => Ok(Arc::new(parse_github(config).with_context(|| format!("building github resource from `{spec}`"))?)),
+        Some(("github", config)) => {
+            Ok(Arc::new(parse_github(config).with_context(|| {
+                format!("building github resource from `{spec}`")
+            })?))
+        }
         #[cfg(feature = "lakehouse")]
-        Some(("lakehouse", config)) => Ok(Arc::new(agentvfs::resources::LakehouseResource::new(config).with_context(|| format!("building lakehouse resource from `{spec}`"))?)),
+        Some(("lakehouse", config)) => Ok(Arc::new(
+            agentvfs::resources::LakehouseResource::new(config)
+                .with_context(|| format!("building lakehouse resource from `{spec}`"))?,
+        )),
         #[cfg(feature = "ferrousgate")]
-        Some(("ferrousgate", config)) => Ok(Arc::new(agentvfs::resources::FerrousgateResource::new(config).with_context(|| format!("building ferrousgate resource from `{spec}`"))?)),
+        Some(("ferrousgate", config)) => Ok(Arc::new(
+            agentvfs::resources::FerrousgateResource::new(config)
+                .with_context(|| format!("building ferrousgate resource from `{spec}`"))?,
+        )),
         #[cfg(feature = "mem")]
         Some(("mem", config)) => Ok(Arc::new(agentvfs::resources::MemResource::new(config))),
         _ => anyhow::bail!(
             "unknown mount spec `{spec}` — supported in this build: `ram`{}; see the README.",
             {
                 let mut hint = String::new();
-                if cfg!(feature = "disk") { hint.push_str(", `disk:/host/root`"); }
-                if cfg!(feature = "s3") { hint.push_str(", `s3:<bucket>[/<prefix>]` or `s3:http(s)://<endpoint>/<bucket>[/<prefix>]`"); }
-                if cfg!(feature = "github") { hint.push_str(", `github:<owner>/<repo>[@<ref>]`"); }
-                if cfg!(feature = "lakehouse") { hint.push_str(", `lakehouse:<spice-url>` (e.g. `lakehouse:http://spiced:8090`)"); }
-                if cfg!(feature = "ferrousgate") { hint.push_str(", `ferrousgate:<gate-url>` (e.g. `ferrousgate:http://ferrousgate:4999`)"); }
-                if cfg!(feature = "mem") { hint.push_str(", `mem:<mem-server-url>` (e.g. `mem:http://mem-server:7785`)"); }
+                if cfg!(feature = "disk") {
+                    hint.push_str(", `disk:/host/root`");
+                }
+                if cfg!(feature = "s3") {
+                    hint.push_str(", `s3:<bucket>[/<prefix>]` or `s3:http(s)://<endpoint>/<bucket>[/<prefix>]`");
+                }
+                if cfg!(feature = "github") {
+                    hint.push_str(", `github:<owner>/<repo>[@<ref>]`");
+                }
+                if cfg!(feature = "lakehouse") {
+                    hint.push_str(
+                        ", `lakehouse:<spice-url>` (e.g. `lakehouse:http://spiced:8090`)",
+                    );
+                }
+                if cfg!(feature = "ferrousgate") {
+                    hint.push_str(
+                        ", `ferrousgate:<gate-url>` (e.g. `ferrousgate:http://ferrousgate:4999`)",
+                    );
+                }
+                if cfg!(feature = "mem") {
+                    hint.push_str(", `mem:<mem-server-url>` (e.g. `mem:http://mem-server:7785`)");
+                }
                 hint
             }
         ),
@@ -192,8 +242,15 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
 #[cfg(feature = "s3")]
 fn parse_s3(spec: &str) -> Result<agentvfs::resources::S3Resource> {
     use agentvfs::resources::S3Resource;
-    if let Some(rest) = spec.strip_prefix("http://").or_else(|| spec.strip_prefix("https://")) {
-        let proto = if spec.starts_with("https://") { "https://" } else { "http://" };
+    if let Some(rest) = spec
+        .strip_prefix("http://")
+        .or_else(|| spec.strip_prefix("https://"))
+    {
+        let proto = if spec.starts_with("https://") {
+            "https://"
+        } else {
+            "http://"
+        };
         let (host_port, after_host) = rest.split_once('/').unwrap_or((rest, ""));
         let endpoint = format!("{proto}{host_port}");
         let (bucket, prefix) = after_host.split_once('/').unwrap_or((after_host, ""));
@@ -216,9 +273,9 @@ fn parse_s3(spec: &str) -> Result<agentvfs::resources::S3Resource> {
 fn parse_github(spec: &str) -> Result<agentvfs::resources::GitHubResource> {
     use agentvfs::resources::GitHubResource;
     let (name, git_ref) = spec.split_once('@').unwrap_or((spec, ""));
-    let (owner, repo) = name
-        .split_once('/')
-        .ok_or_else(|| anyhow::anyhow!("github spec: expected `github:<owner>/<repo>[@<ref>]`, got `{spec}`"))?;
+    let (owner, repo) = name.split_once('/').ok_or_else(|| {
+        anyhow::anyhow!("github spec: expected `github:<owner>/<repo>[@<ref>]`, got `{spec}`")
+    })?;
     if owner.is_empty() || repo.is_empty() {
         anyhow::bail!("github spec: empty owner or repo in `{spec}`");
     }

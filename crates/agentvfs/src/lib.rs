@@ -18,6 +18,9 @@
 //! layer + the tiny pipeline interpreter are in [`shell`]; the resource impls (RAM + Disk
 //! real; the rest feature-gated stubs) are in [`resources`].
 
+// Tests lean on `.expect(...)` / `.unwrap()` for setup — fine in test code; relax there only.
+#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
+
 pub mod resources;
 pub mod shell;
 
@@ -86,7 +89,10 @@ impl VPath {
             return None;
         }
         let (parent, name) = self.0.rsplit_once('/').unwrap_or(("", self.0.as_str()));
-        Some((VPath::new(if parent.is_empty() { "/" } else { parent }), name.to_owned()))
+        Some((
+            VPath::new(if parent.is_empty() { "/" } else { parent }),
+            name.to_owned(),
+        ))
     }
     #[must_use]
     pub fn join(&self, child: &str) -> Self {
@@ -95,7 +101,11 @@ impl VPath {
     /// File extension (lowercased, no dot), e.g. `parquet`, `json`, `csv` — for command overrides.
     #[must_use]
     pub fn ext(&self) -> Option<String> {
-        self.0.rsplit('/').next()?.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())
+        self.0
+            .rsplit('/')
+            .next()?
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
     }
 }
 
@@ -149,11 +159,25 @@ pub struct Caps {
 impl Caps {
     #[must_use]
     pub const fn read_only() -> Self {
-        Self { read: true, write: false, list: true, mkdir: false, remove: false, rename: false }
+        Self {
+            read: true,
+            write: false,
+            list: true,
+            mkdir: false,
+            remove: false,
+            rename: false,
+        }
     }
     #[must_use]
     pub const fn full() -> Self {
-        Self { read: true, write: true, list: true, mkdir: true, remove: true, rename: true }
+        Self {
+            read: true,
+            write: true,
+            list: true,
+            mkdir: true,
+            remove: true,
+            rename: true,
+        }
     }
 }
 
@@ -192,7 +216,11 @@ pub struct Workspace {
 impl Workspace {
     #[must_use]
     pub fn new() -> Self {
-        Self { mounts: BTreeMap::new(), commands: CommandRegistry::with_builtins(), caller: Caller::default() }
+        Self {
+            mounts: BTreeMap::new(),
+            commands: CommandRegistry::with_builtins(),
+            caller: Caller::default(),
+        }
     }
 
     #[must_use]
@@ -214,7 +242,11 @@ impl Workspace {
         let best = self
             .mounts
             .iter()
-            .filter(|(mp, _)| path.as_str() == mp.as_str() || path.as_str().starts_with(&format!("{}/", mp.as_str())) || mp.is_root())
+            .filter(|(mp, _)| {
+                path.as_str() == mp.as_str()
+                    || path.as_str().starts_with(&format!("{}/", mp.as_str()))
+                    || mp.is_root()
+            })
             .max_by_key(|(mp, _)| mp.as_str().len());
         let Some((mp, res)) = best else {
             anyhow::bail!("no resource mounted for {}", path.as_str());
@@ -261,7 +293,11 @@ impl Workspace {
     pub async fn list(&self, path: &VPath) -> Result<Vec<DirEntry>> {
         let (r, rel) = self.resolve(path)?;
         if !r.caps().list {
-            anyhow::bail!("{}: resource {} does not support listing", path.as_str(), r.id());
+            anyhow::bail!(
+                "{}: resource {} does not support listing",
+                path.as_str(),
+                r.id()
+            );
         }
         r.list(&rel, &self.caller).await
     }
@@ -279,10 +315,15 @@ impl Workspace {
 
     /// Snapshot the whole tree to a tar writer (so an agent run can be moved/replayed).
     /// TODO: walk every mount, stream into `tar::Builder`. (Stub — needs the `tar` dep.)
+    // `async` is kept deliberately — the real impl walks the mounts via `Resource::read` (async).
+    #[allow(clippy::unused_async)]
     pub async fn snapshot<W: std::io::Write + Send>(&self, _into: W) -> Result<()> {
-        anyhow::bail!("snapshot not implemented yet — walk the mounts into a tar (TODO: add the `tar` dep)")
+        anyhow::bail!(
+            "snapshot not implemented yet — walk the mounts into a tar (TODO: add the `tar` dep)"
+        )
     }
     /// Restore a tree from a tar reader into a fresh workspace. TODO.
+    #[allow(clippy::unused_async)] // ditto — the real impl `Resource::write`s each entry
     pub async fn restore<R: std::io::Read + Send>(_from: R) -> Result<Self> {
         anyhow::bail!("restore not implemented yet")
     }
@@ -305,7 +346,10 @@ mod tests {
         assert_eq!(VPath::new("/").as_str(), "/");
         assert_eq!(VPath::new("/x/y.parquet").ext().as_deref(), Some("parquet"));
         assert_eq!(VPath::new("/x/y").ext(), None);
-        assert_eq!(VPath::new("/a/b/c").split_last(), Some((VPath::new("/a/b"), "c".to_owned())));
+        assert_eq!(
+            VPath::new("/a/b/c").split_last(),
+            Some((VPath::new("/a/b"), "c".to_owned()))
+        );
     }
 
     #[tokio::test]
@@ -314,15 +358,22 @@ mod tests {
         let ws = Workspace::new()
             .mount("/", Arc::new(RamResource::new()))
             .mount("/s3", Arc::new(RamResource::new())); // pretend; just testing resolution
-        // a path under /s3 resolves to the /s3 resource, relative-rooted
+                                                         // a path under /s3 resolves to the /s3 resource, relative-rooted
         let (r, rel) = ws.resolve(&VPath::new("/s3/logs/a.json")).expect("resolve");
         assert_eq!(r.id(), "ram");
         assert_eq!(rel.as_str(), "/logs/a.json");
         // a path elsewhere resolves to the root resource, with its full path
-        let (_r, rel) = ws.resolve(&VPath::new("/work/scratch.txt")).expect("resolve");
+        let (_r, rel) = ws
+            .resolve(&VPath::new("/work/scratch.txt"))
+            .expect("resolve");
         assert_eq!(rel.as_str(), "/work/scratch.txt");
         // write then read through the workspace API
-        ws.write(&VPath::new("/work/hi.txt"), Bytes::from_static(b"hello")).await.expect("write");
-        assert_eq!(ws.read(&VPath::new("/work/hi.txt")).await.expect("read"), Bytes::from_static(b"hello"));
+        ws.write(&VPath::new("/work/hi.txt"), Bytes::from_static(b"hello"))
+            .await
+            .expect("write");
+        assert_eq!(
+            ws.read(&VPath::new("/work/hi.txt")).await.expect("read"),
+            Bytes::from_static(b"hello")
+        );
     }
 }

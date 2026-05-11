@@ -34,7 +34,9 @@ impl RamResource {
     pub fn new() -> Self {
         let mut m = BTreeMap::new();
         m.insert(VPath::new("/"), RamNode::Dir);
-        Self { nodes: tokio::sync::Mutex::new(m) }
+        Self {
+            nodes: tokio::sync::Mutex::new(m),
+        }
     }
     fn ensure_parents(m: &mut BTreeMap<VPath, RamNode>, path: &VPath) {
         let mut p = path.clone();
@@ -66,10 +68,20 @@ impl Resource for RamResource {
     async fn stat(&self, path: &VPath, _c: &Caller) -> Result<Metadata> {
         let m = self.nodes.lock().await;
         match (path.is_root(), m.get(path)) {
-            (true, _) | (_, Some(RamNode::Dir)) => Ok(Metadata { path: path.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }),
-            (_, Some(RamNode::File(b))) => {
-                Ok(Metadata { path: path.clone(), kind: FileKind::File, size: Some(b.len() as u64), modified: None, content_type: None })
-            }
+            (true, _) | (_, Some(RamNode::Dir)) => Ok(Metadata {
+                path: path.clone(),
+                kind: FileKind::Dir,
+                size: None,
+                modified: None,
+                content_type: None,
+            }),
+            (_, Some(RamNode::File(b))) => Ok(Metadata {
+                path: path.clone(),
+                kind: FileKind::File,
+                size: Some(b.len() as u64),
+                modified: None,
+                content_type: None,
+            }),
             _ => anyhow::bail!("{}: no such file or directory", path.as_str()),
         }
     }
@@ -85,7 +97,11 @@ impl Resource for RamResource {
         if !Self::is_dir(&m, path) {
             anyhow::bail!("{}: not a directory", path.as_str());
         }
-        let prefix = if path.is_root() { "/".to_owned() } else { format!("{}/", path.as_str()) };
+        let prefix = if path.is_root() {
+            "/".to_owned()
+        } else {
+            format!("{}/", path.as_str())
+        };
         let mut out = Vec::new();
         for (k, v) in m.iter() {
             if k == path {
@@ -99,7 +115,11 @@ impl Resource for RamResource {
                             RamNode::Dir => FileKind::Dir,
                             RamNode::File(_) => FileKind::File,
                         },
-                        size: if let RamNode::File(b) = v { Some(b.len() as u64) } else { None },
+                        size: if let RamNode::File(b) = v {
+                            Some(b.len() as u64)
+                        } else {
+                            None
+                        },
                     });
                 }
             }
@@ -136,7 +156,11 @@ impl Resource for RamResource {
             }
             Some(RamNode::Dir) => {
                 let kid = format!("{}/", path.as_str());
-                let children: Vec<VPath> = m.keys().filter(|k| k.as_str().starts_with(&kid)).cloned().collect();
+                let children: Vec<VPath> = m
+                    .keys()
+                    .filter(|k| k.as_str().starts_with(&kid))
+                    .cloned()
+                    .collect();
                 if !children.is_empty() && !recursive {
                     anyhow::bail!("{}: directory not empty", path.as_str());
                 }
@@ -155,7 +179,15 @@ impl Resource for RamResource {
             .keys()
             .filter(|k| *k == from || k.as_str().starts_with(&prefix))
             .map(|k| {
-                let new = if k == from { to.clone() } else { VPath::new(&format!("{}{}", to.as_str(), &k.as_str()[from.as_str().len()..])) };
+                let new = if k == from {
+                    to.clone()
+                } else {
+                    VPath::new(&format!(
+                        "{}{}",
+                        to.as_str(),
+                        &k.as_str()[from.as_str().len()..]
+                    ))
+                };
                 (k.clone(), new)
             })
             .collect();
@@ -224,7 +256,13 @@ mod disk {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| format!("{}", d.as_secs())); // TODO: RFC-3339
-            Ok(Metadata { path: p.clone(), kind: Self::kind_of(&meta), size: Some(meta.len()), modified, content_type: None })
+            Ok(Metadata {
+                path: p.clone(),
+                kind: Self::kind_of(&meta),
+                size: Some(meta.len()),
+                modified,
+                content_type: None,
+            })
         }
         async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
             Ok(Bytes::from(tokio::fs::read(self.host(p)).await?))
@@ -234,7 +272,11 @@ mod disk {
             let mut out = Vec::new();
             while let Some(e) = rd.next_entry().await? {
                 let meta = e.metadata().await?;
-                out.push(DirEntry { name: e.file_name().to_string_lossy().into_owned(), kind: Self::kind_of(&meta), size: Some(meta.len()) });
+                out.push(DirEntry {
+                    name: e.file_name().to_string_lossy().into_owned(),
+                    kind: Self::kind_of(&meta),
+                    size: Some(meta.len()),
+                });
             }
             Ok(out)
         }
@@ -294,7 +336,11 @@ mod s3 {
     use async_trait::async_trait;
     use bytes::Bytes;
     use futures::StreamExt;
-    use object_store::{aws::{AmazonS3, AmazonS3Builder}, path::Path as OsPath, ObjectStore, PutPayload};
+    use object_store::{
+        aws::{AmazonS3, AmazonS3Builder},
+        path::Path as OsPath,
+        ObjectStore, PutPayload,
+    };
 
     /// An S3-compatible object store mounted as a subtree. Auth/endpoint via env (`AWS_ACCESS_KEY_ID`,
     /// `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ENDPOINT_URL` / `AWS_ENDPOINT`, `AWS_ALLOW_HTTP`),
@@ -311,15 +357,28 @@ mod s3 {
             let bucket = bucket.into();
             let key_prefix = key_prefix.into().trim_matches('/').to_owned();
             let mut b = AmazonS3Builder::from_env().with_bucket_name(&bucket);
-            if let Ok(endpoint) = std::env::var("AWS_ENDPOINT_URL").or_else(|_| std::env::var("AWS_ENDPOINT")) {
-                let allow_http = endpoint.starts_with("http://") || std::env::var("AWS_ALLOW_HTTP").is_ok();
+            if let Ok(endpoint) =
+                std::env::var("AWS_ENDPOINT_URL").or_else(|_| std::env::var("AWS_ENDPOINT"))
+            {
+                let allow_http =
+                    endpoint.starts_with("http://") || std::env::var("AWS_ALLOW_HTTP").is_ok();
                 b = b.with_endpoint(endpoint).with_allow_http(allow_http);
             }
-            let store = b.build().with_context(|| format!("building S3 client for bucket {bucket}"))?;
-            Ok(Self { store, bucket, key_prefix })
+            let store = b
+                .build()
+                .with_context(|| format!("building S3 client for bucket {bucket}"))?;
+            Ok(Self {
+                store,
+                bucket,
+                key_prefix,
+            })
         }
         /// Build with an explicit `endpoint` (overrides env) + `bucket` + optional `key_prefix`.
-        pub fn with_endpoint(endpoint: impl Into<String>, bucket: impl Into<String>, key_prefix: impl Into<String>) -> Result<Self> {
+        pub fn with_endpoint(
+            endpoint: impl Into<String>,
+            bucket: impl Into<String>,
+            key_prefix: impl Into<String>,
+        ) -> Result<Self> {
             let endpoint = endpoint.into();
             let bucket = bucket.into();
             let key_prefix = key_prefix.into().trim_matches('/').to_owned();
@@ -330,7 +389,11 @@ mod s3 {
                 .with_allow_http(allow_http)
                 .build()
                 .with_context(|| format!("building S3 client for {endpoint}/{bucket}"))?;
-            Ok(Self { store, bucket, key_prefix })
+            Ok(Self {
+                store,
+                bucket,
+                key_prefix,
+            })
         }
 
         fn loc(&self, p: &VPath) -> OsPath {
@@ -346,7 +409,10 @@ mod s3 {
         }
 
         fn last_segment(p: &OsPath) -> String {
-            p.parts().last().map(|s| s.as_ref().to_owned()).unwrap_or_default()
+            p.parts()
+                .last()
+                .map(|s| s.as_ref().to_owned())
+                .unwrap_or_default()
         }
     }
 
@@ -371,38 +437,76 @@ mod s3 {
                 }),
                 Err(object_store::Error::NotFound { .. }) => {
                     // Maybe it's a "directory" prefix — list with delimiter; if anything matches, treat as a dir.
-                    let r = self.store.list_with_delimiter(Some(&loc)).await.with_context(|| format!("S3 list {} (probing as dir)", p.as_str()))?;
+                    let r = self
+                        .store
+                        .list_with_delimiter(Some(&loc))
+                        .await
+                        .with_context(|| format!("S3 list {} (probing as dir)", p.as_str()))?;
                     if r.objects.is_empty() && r.common_prefixes.is_empty() {
-                        anyhow::bail!("{}: no such file or directory in s3://{}", p.as_str(), self.bucket);
+                        anyhow::bail!(
+                            "{}: no such file or directory in s3://{}",
+                            p.as_str(),
+                            self.bucket
+                        );
                     }
-                    Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None })
+                    Ok(Metadata {
+                        path: p.clone(),
+                        kind: FileKind::Dir,
+                        size: None,
+                        modified: None,
+                        content_type: None,
+                    })
                 }
-                Err(e) => Err(anyhow::Error::from(e)).with_context(|| format!("S3 head {}", p.as_str())),
+                Err(e) => {
+                    Err(anyhow::Error::from(e)).with_context(|| format!("S3 head {}", p.as_str()))
+                }
             }
         }
 
         async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
             let loc = self.loc(p);
-            let got = self.store.get(&loc).await.with_context(|| format!("S3 get {}", p.as_str()))?;
-            got.bytes().await.with_context(|| format!("S3 read body {}", p.as_str()))
+            let got = self
+                .store
+                .get(&loc)
+                .await
+                .with_context(|| format!("S3 get {}", p.as_str()))?;
+            got.bytes()
+                .await
+                .with_context(|| format!("S3 read body {}", p.as_str()))
         }
 
         async fn list(&self, p: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
             let prefix = self.loc(p);
-            let r = self.store.list_with_delimiter(Some(&prefix)).await.with_context(|| format!("S3 list {}", p.as_str()))?;
-            let mut out: Vec<DirEntry> = Vec::with_capacity(r.common_prefixes.len() + r.objects.len());
+            let r = self
+                .store
+                .list_with_delimiter(Some(&prefix))
+                .await
+                .with_context(|| format!("S3 list {}", p.as_str()))?;
+            let mut out: Vec<DirEntry> =
+                Vec::with_capacity(r.common_prefixes.len() + r.objects.len());
             for cp in r.common_prefixes {
-                out.push(DirEntry { name: Self::last_segment(&cp), kind: FileKind::Dir, size: None });
+                out.push(DirEntry {
+                    name: Self::last_segment(&cp),
+                    kind: FileKind::Dir,
+                    size: None,
+                });
             }
             for obj in r.objects {
-                out.push(DirEntry { name: Self::last_segment(&obj.location), kind: FileKind::File, size: Some(obj.size as u64) });
+                out.push(DirEntry {
+                    name: Self::last_segment(&obj.location),
+                    kind: FileKind::File,
+                    size: Some(obj.size as u64),
+                });
             }
             Ok(out)
         }
 
         async fn write(&self, p: &VPath, data: Bytes, _c: &Caller) -> Result<()> {
             let loc = self.loc(p);
-            self.store.put(&loc, PutPayload::from(data)).await.with_context(|| format!("S3 put {}", p.as_str()))?;
+            self.store
+                .put(&loc, PutPayload::from(data))
+                .await
+                .with_context(|| format!("S3 put {}", p.as_str()))?;
             Ok(())
         }
 
@@ -420,13 +524,21 @@ mod s3 {
                 // case it was a "directory marker" object. (NotFound on the exact key is fine.)
                 let mut stream = self.store.list(Some(&loc));
                 while let Some(item) = stream.next().await {
-                    let meta = item.with_context(|| format!("S3 list during recursive remove {}", p.as_str()))?;
-                    self.store.delete(&meta.location).await.with_context(|| format!("S3 delete {}", meta.location))?;
+                    let meta = item.with_context(|| {
+                        format!("S3 list during recursive remove {}", p.as_str())
+                    })?;
+                    self.store
+                        .delete(&meta.location)
+                        .await
+                        .with_context(|| format!("S3 delete {}", meta.location))?;
                 }
                 let _ = self.store.delete(&loc).await;
                 Ok(())
             } else {
-                self.store.delete(&loc).await.with_context(|| format!("S3 delete {}", p.as_str()))?;
+                self.store
+                    .delete(&loc)
+                    .await
+                    .with_context(|| format!("S3 delete {}", p.as_str()))?;
                 Ok(())
             }
         }
@@ -436,8 +548,14 @@ mod s3 {
             // list under `from`, compute the relative key per object, copy + delete each.
             let f = self.loc(from);
             let t = self.loc(to);
-            self.store.copy(&f, &t).await.with_context(|| format!("S3 copy {} -> {}", from.as_str(), to.as_str()))?;
-            self.store.delete(&f).await.with_context(|| format!("S3 delete after copy {}", from.as_str()))?;
+            self.store
+                .copy(&f, &t)
+                .await
+                .with_context(|| format!("S3 copy {} -> {}", from.as_str(), to.as_str()))?;
+            self.store
+                .delete(&f)
+                .await
+                .with_context(|| format!("S3 delete after copy {}", from.as_str()))?;
             Ok(())
         }
     }
@@ -471,8 +589,15 @@ mod github {
     }
 
     impl GitHubResource {
-        pub fn new(owner: impl Into<String>, repo: impl Into<String>, git_ref: impl Into<String>) -> Result<Self> {
-            let http = reqwest::Client::builder().user_agent(USER_AGENT).build().context("building reqwest client for github")?;
+        pub fn new(
+            owner: impl Into<String>,
+            repo: impl Into<String>,
+            git_ref: impl Into<String>,
+        ) -> Result<Self> {
+            let http = reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .build()
+                .context("building reqwest client for github")?;
             Ok(Self {
                 http,
                 owner: owner.into(),
@@ -486,9 +611,15 @@ mod github {
             let rel = p.as_str().trim_start_matches('/');
             let path = encode_path(rel);
             let base = if path.is_empty() {
-                format!("https://api.github.com/repos/{}/{}/contents", self.owner, self.repo)
+                format!(
+                    "https://api.github.com/repos/{}/{}/contents",
+                    self.owner, self.repo
+                )
             } else {
-                format!("https://api.github.com/repos/{}/{}/contents/{path}", self.owner, self.repo)
+                format!(
+                    "https://api.github.com/repos/{}/{}/contents/{path}",
+                    self.owner, self.repo
+                )
             };
             if self.git_ref.is_empty() {
                 base
@@ -499,7 +630,10 @@ mod github {
 
         async fn fetch(&self, p: &VPath) -> Result<ContentsResp> {
             let url = self.contents_url(p);
-            let mut req = self.http.get(&url).header("Accept", "application/vnd.github+json");
+            let mut req = self
+                .http
+                .get(&url)
+                .header("Accept", "application/vnd.github+json");
             if let Some(t) = &self.token {
                 req = req.bearer_auth(t);
             }
@@ -509,7 +643,9 @@ mod github {
                 let body = resp.text().await.unwrap_or_default();
                 anyhow::bail!("GitHub {status} on {}: {}", p.as_str(), body.trim());
             }
-            resp.json::<ContentsResp>().await.with_context(|| format!("parsing JSON from {url}"))
+            resp.json::<ContentsResp>()
+                .await
+                .with_context(|| format!("parsing JSON from {url}"))
         }
     }
 
@@ -553,8 +689,20 @@ mod github {
 
         async fn stat(&self, p: &VPath, _c: &Caller) -> Result<Metadata> {
             match self.fetch(p).await? {
-                ContentsResp::Many(_) => Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }),
-                ContentsResp::Single(e) => Ok(Metadata { path: p.clone(), kind: kind_from(&e.entry_type), size: Some(e.size), modified: None, content_type: None }),
+                ContentsResp::Many(_) => Ok(Metadata {
+                    path: p.clone(),
+                    kind: FileKind::Dir,
+                    size: None,
+                    modified: None,
+                    content_type: None,
+                }),
+                ContentsResp::Single(e) => Ok(Metadata {
+                    path: p.clone(),
+                    kind: kind_from(&e.entry_type),
+                    size: Some(e.size),
+                    modified: None,
+                    content_type: None,
+                }),
             }
         }
 
@@ -567,9 +715,21 @@ mod github {
                     }
                     // Prefer the `download_url` (raw.githubusercontent.com) — works for any size,
                     // binary or text. (For files >1 MB the `contents` field is omitted anyway.)
-                    let Some(url) = e.download_url else { return Ok(Bytes::new()); };
-                    let resp = self.http.get(&url).send().await.with_context(|| format!("downloading {url}"))?.error_for_status().with_context(|| format!("downloading {url}"))?;
-                    Ok(resp.bytes().await.with_context(|| format!("reading body from {url}"))?)
+                    let Some(url) = e.download_url else {
+                        return Ok(Bytes::new());
+                    };
+                    let resp = self
+                        .http
+                        .get(&url)
+                        .send()
+                        .await
+                        .with_context(|| format!("downloading {url}"))?
+                        .error_for_status()
+                        .with_context(|| format!("downloading {url}"))?;
+                    Ok(resp
+                        .bytes()
+                        .await
+                        .with_context(|| format!("reading body from {url}"))?)
                 }
             }
         }
@@ -577,12 +737,22 @@ mod github {
         async fn list(&self, p: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
             match self.fetch(p).await? {
                 ContentsResp::Single(_) => anyhow::bail!("{}: not a directory", p.as_str()),
-                ContentsResp::Many(entries) => Ok(entries.into_iter().map(|e| DirEntry { name: e.name, kind: kind_from(&e.entry_type), size: Some(e.size) }).collect()),
+                ContentsResp::Many(entries) => Ok(entries
+                    .into_iter()
+                    .map(|e| DirEntry {
+                        name: e.name,
+                        kind: kind_from(&e.entry_type),
+                        size: Some(e.size),
+                    })
+                    .collect()),
             }
         }
 
         async fn write(&self, p: &VPath, _data: Bytes, _c: &Caller) -> Result<()> {
-            anyhow::bail!("{}: GitHub mount is read-only — push to GitHub via git, not via the VFS", p.as_str())
+            anyhow::bail!(
+                "{}: GitHub mount is read-only — push to GitHub via git, not via the VFS",
+                p.as_str()
+            )
         }
         async fn mkdir(&self, p: &VPath, _c: &Caller) -> Result<()> {
             anyhow::bail!("{}: GitHub mount is read-only", p.as_str())
@@ -606,7 +776,9 @@ mod github {
         let mut out = String::with_capacity(s.len());
         for b in s.bytes() {
             match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    out.push(b as char)
+                }
                 _ => out.push_str(&format!("%{b:02X}")),
             }
         }
@@ -646,13 +818,23 @@ mod lakehouse {
 
     impl LakehouseResource {
         pub fn new(spice_url: impl Into<String>) -> Result<Self> {
-            let http = reqwest::Client::builder().user_agent(USER_AGENT).build().context("building reqwest client for lakehouse")?;
-            Ok(Self { http, spice_url: spice_url.into() })
+            let http = reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .build()
+                .context("building reqwest client for lakehouse")?;
+            Ok(Self {
+                http,
+                spice_url: spice_url.into(),
+            })
         }
 
         async fn sql(&self, query: &str, caller: &Caller) -> Result<serde_json::Value> {
             let url = format!("{}/v1/sql", self.spice_url.trim_end_matches('/'));
-            let mut req = self.http.post(&url).header("Content-Type", "text/plain").body(query.to_owned());
+            let mut req = self
+                .http
+                .post(&url)
+                .header("Content-Type", "text/plain")
+                .body(query.to_owned());
             // Per-Caller authn: forward the user's bearer when Spice is fronted by ferrousgate
             // (confused-deputy stop — without this, tenant tables would be readable as the worker).
             if let Some(t) = caller.token.as_deref().filter(|t| !t.is_empty()) {
@@ -664,7 +846,9 @@ mod lakehouse {
                 let body = resp.text().await.unwrap_or_default();
                 anyhow::bail!("Spice /v1/sql returned {status}: {}", body.trim());
             }
-            resp.json::<serde_json::Value>().await.with_context(|| format!("parsing JSON from {url}"))
+            resp.json::<serde_json::Value>()
+                .await
+                .with_context(|| format!("parsing JSON from {url}"))
         }
     }
 
@@ -679,7 +863,11 @@ mod lakehouse {
     }
 
     fn parts(p: &VPath) -> Vec<&str> {
-        p.as_str().trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect()
+        p.as_str()
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect()
     }
 
     fn sql_escape(s: &str) -> String {
@@ -697,16 +885,37 @@ mod lakehouse {
 
         async fn stat(&self, p: &VPath, c: &Caller) -> Result<Metadata> {
             match *parts(p).as_slice() {
-                [] => Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }),
+                [] => Ok(Metadata {
+                    path: p.clone(),
+                    kind: FileKind::Dir,
+                    size: None,
+                    modified: None,
+                    content_type: None,
+                }),
                 [ns] => {
                     let q = format!("SELECT 1 FROM information_schema.schemata WHERE schema_name = '{}' LIMIT 1", sql_escape(ns));
                     if rows(&self.sql(&q, c).await?).is_empty() {
                         anyhow::bail!("{}: no such namespace in the lakehouse", p.as_str());
                     }
-                    Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None })
+                    Ok(Metadata {
+                        path: p.clone(),
+                        kind: FileKind::Dir,
+                        size: None,
+                        modified: None,
+                        content_type: None,
+                    })
                 }
-                [_, _] => Ok(Metadata { path: p.clone(), kind: FileKind::File, size: None, modified: None, content_type: Some("application/x-ndjson".into()) }),
-                _ => anyhow::bail!("{}: too many path segments (expected /<namespace>/<table>)", p.as_str()),
+                [_, _] => Ok(Metadata {
+                    path: p.clone(),
+                    kind: FileKind::File,
+                    size: None,
+                    modified: None,
+                    content_type: Some("application/x-ndjson".into()),
+                }),
+                _ => anyhow::bail!(
+                    "{}: too many path segments (expected /<namespace>/<table>)",
+                    p.as_str()
+                ),
             }
         }
 
@@ -715,25 +924,57 @@ mod lakehouse {
                 [] => {
                     let q = "SELECT DISTINCT table_schema AS name FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog')";
                     let v = self.sql(q, c).await?;
-                    Ok(rows(&v).into_iter().filter_map(|r| r.get("name").and_then(serde_json::Value::as_str).map(|s| DirEntry { name: s.to_owned(), kind: FileKind::Dir, size: None })).collect())
+                    Ok(rows(&v)
+                        .into_iter()
+                        .filter_map(|r| {
+                            r.get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .map(|s| DirEntry {
+                                    name: s.to_owned(),
+                                    kind: FileKind::Dir,
+                                    size: None,
+                                })
+                        })
+                        .collect())
                 }
                 [ns] => {
                     let q = format!("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = '{}'", sql_escape(ns));
                     let v = self.sql(&q, c).await?;
-                    Ok(rows(&v).into_iter().filter_map(|r| r.get("name").and_then(serde_json::Value::as_str).map(|s| DirEntry { name: s.to_owned(), kind: FileKind::File, size: None })).collect())
+                    Ok(rows(&v)
+                        .into_iter()
+                        .filter_map(|r| {
+                            r.get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .map(|s| DirEntry {
+                                    name: s.to_owned(),
+                                    kind: FileKind::File,
+                                    size: None,
+                                })
+                        })
+                        .collect())
                 }
-                _ => anyhow::bail!("{}: not a directory (expected / or /<namespace>)", p.as_str()),
+                _ => anyhow::bail!(
+                    "{}: not a directory (expected / or /<namespace>)",
+                    p.as_str()
+                ),
             }
         }
 
         async fn read(&self, p: &VPath, c: &Caller) -> Result<Bytes> {
             let ps = parts(p);
             let [ns, table] = ps.as_slice() else {
-                anyhow::bail!("{}: not a regular file (expected /<namespace>/<table>)", p.as_str());
+                anyhow::bail!(
+                    "{}: not a regular file (expected /<namespace>/<table>)",
+                    p.as_str()
+                );
             };
             // Treat any extension as cosmetic — `arxiv`, `arxiv.parquet`, `arxiv.json` all SELECT * the same.
             let table_stem = table.rsplit_once('.').map_or(*table, |(stem, _)| stem);
-            let q = format!("SELECT * FROM \"{}\".\"{}\"", ns.replace('"', "\"\""), table_stem.replace('"', "\"\""));
+            let q = format!(
+                "SELECT * FROM \"{}\".\"{}\"",
+                ns.replace('"', "\"\""),
+                table_stem.replace('"', "\"\"")
+            );
             let v = self.sql(&q, c).await?;
             let mut out = String::new();
             for row in rows(&v) {
@@ -825,12 +1066,27 @@ mod mem {
     impl MemResource {
         pub fn new(mem_url: impl Into<String>) -> Self {
             // Builder is infallible here (no custom TLS roots etc.); fall back to the default client.
-            let http = reqwest::Client::builder().user_agent(USER_AGENT).build().unwrap_or_default();
-            Self { http, mem_url: mem_url.into() }
+            let http = reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .build()
+                .unwrap_or_default();
+            Self {
+                http,
+                mem_url: mem_url.into(),
+            }
         }
 
-        async fn post_json<B: Serialize, R: serde::de::DeserializeOwned>(&self, path: &str, body: &B, caller: &Caller) -> Result<R> {
-            let url = format!("{}/{}", self.mem_url.trim_end_matches('/'), path.trim_start_matches('/'));
+        async fn post_json<B: Serialize, R: serde::de::DeserializeOwned>(
+            &self,
+            path: &str,
+            body: &B,
+            caller: &Caller,
+        ) -> Result<R> {
+            let url = format!(
+                "{}/{}",
+                self.mem_url.trim_end_matches('/'),
+                path.trim_start_matches('/')
+            );
             let mut req = self.http.post(&url).json(body);
             if let Some(t) = caller.token.as_deref().filter(|t| !t.is_empty()) {
                 req = req.bearer_auth(t);
@@ -841,11 +1097,28 @@ mod mem {
                 let body = resp.text().await.unwrap_or_default();
                 anyhow::bail!("mem-server {url} returned {status}: {}", body.trim());
             }
-            resp.json::<R>().await.with_context(|| format!("parsing JSON from {url}"))
+            resp.json::<R>()
+                .await
+                .with_context(|| format!("parsing JSON from {url}"))
         }
 
-        async fn list_items(&self, scope: Scope<'_>, tier: &str, caller: &Caller) -> Result<Vec<serde_json::Value>> {
-            let resp: ListResp = self.post_json("list", &ListReq { scope, tiers: &[tier], limit: LIST_LIMIT }, caller).await?;
+        async fn list_items(
+            &self,
+            scope: Scope<'_>,
+            tier: &str,
+            caller: &Caller,
+        ) -> Result<Vec<serde_json::Value>> {
+            let resp: ListResp = self
+                .post_json(
+                    "list",
+                    &ListReq {
+                        scope,
+                        tiers: &[tier],
+                        limit: LIST_LIMIT,
+                    },
+                    caller,
+                )
+                .await?;
             Ok(resp.items)
         }
     }
@@ -856,7 +1129,11 @@ mod mem {
     }
 
     fn parts(p: &VPath) -> Vec<&str> {
-        p.as_str().trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect()
+        p.as_str()
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect()
     }
 
     /// Strip a trailing `.json` (or any extension) from a leaf filename → the bare id.
@@ -865,10 +1142,22 @@ mod mem {
     }
 
     fn dir(p: &VPath) -> Metadata {
-        Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }
+        Metadata {
+            path: p.clone(),
+            kind: FileKind::Dir,
+            size: None,
+            modified: None,
+            content_type: None,
+        }
     }
     fn json_file(p: &VPath) -> Metadata {
-        Metadata { path: p.clone(), kind: FileKind::File, size: None, modified: None, content_type: Some("application/json".into()) }
+        Metadata {
+            path: p.clone(),
+            kind: FileKind::File,
+            size: None,
+            modified: None,
+            content_type: Some("application/json".into()),
+        }
     }
     fn pretty(v: &serde_json::Value) -> Bytes {
         let mut s = serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string());
@@ -1023,8 +1312,15 @@ mod ferrousgate {
 
     impl FerrousgateResource {
         pub fn new(gate_url: impl Into<String>) -> Result<Self> {
-            let http = reqwest::Client::builder().user_agent(USER_AGENT).build().context("building reqwest client for ferrousgate")?;
-            Ok(Self { http, gate_url: gate_url.into(), inflight: Mutex::new(HashMap::new()) })
+            let http = reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .build()
+                .context("building reqwest client for ferrousgate")?;
+            Ok(Self {
+                http,
+                gate_url: gate_url.into(),
+                inflight: Mutex::new(HashMap::new()),
+            })
         }
 
         fn mcp_url(&self) -> String {
@@ -1041,29 +1337,56 @@ mod ferrousgate {
                 "method": "tools/list",
                 "params": {},
             });
-            let resp = self.bearer(self.http.post(self.mcp_url()), caller).json(&body).send().await.with_context(|| format!("POST {} (tools/list)", self.mcp_url()))?;
+            let resp = self
+                .bearer(self.http.post(self.mcp_url()), caller)
+                .json(&body)
+                .send()
+                .await
+                .with_context(|| format!("POST {} (tools/list)", self.mcp_url()))?;
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if !status.is_success() {
                 anyhow::bail!("ferrousgate {status} on tools/list: {}", text.trim());
             }
-            let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing tools/list response: {}", text.chars().take(200).collect::<String>()))?;
+            let v: serde_json::Value = serde_json::from_str(&text).with_context(|| {
+                format!(
+                    "parsing tools/list response: {}",
+                    text.chars().take(200).collect::<String>()
+                )
+            })?;
             if let Some(e) = v.get("error") {
                 anyhow::bail!("MCP error on tools/list: {e}");
             }
-            let tools = v.pointer("/result/tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
-            Ok(tools.into_iter().filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(str::to_owned)).collect())
+            let tools = v
+                .pointer("/result/tools")
+                .and_then(|t| t.as_array())
+                .cloned()
+                .unwrap_or_default();
+            Ok(tools
+                .into_iter()
+                .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(str::to_owned))
+                .collect())
         }
 
         /// MCP `tools/call` → return the `result` envelope.
-        async fn call_tool(&self, tool: &str, args: serde_json::Value, caller: &Caller) -> Result<serde_json::Value> {
+        async fn call_tool(
+            &self,
+            tool: &str,
+            args: serde_json::Value,
+            caller: &Caller,
+        ) -> Result<serde_json::Value> {
             let body = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(1),
                 "method": "tools/call",
                 "params": { "name": tool, "arguments": args },
             });
-            let resp = self.bearer(self.http.post(self.mcp_url()), caller).json(&body).send().await.with_context(|| format!("POST {} (tools/call {tool})", self.mcp_url()))?;
+            let resp = self
+                .bearer(self.http.post(self.mcp_url()), caller)
+                .json(&body)
+                .send()
+                .await
+                .with_context(|| format!("POST {} (tools/call {tool})", self.mcp_url()))?;
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if status.as_u16() == 401 {
@@ -1075,7 +1398,8 @@ mod ferrousgate {
             if !status.is_success() {
                 anyhow::bail!("ferrousgate {status} on {tool}: {}", text.trim());
             }
-            let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing tools/call response for {tool}"))?;
+            let v: serde_json::Value = serde_json::from_str(&text)
+                .with_context(|| format!("parsing tools/call response for {tool}"))?;
             if let Some(e) = v.get("error") {
                 anyhow::bail!("MCP error on {tool}: {e}");
             }
@@ -1090,20 +1414,27 @@ mod ferrousgate {
         }
     }
 
-    /// Parse the path into a (tool, segment) tuple — segment is `"args.json"` / `"result.json"` /
-    /// `""` (the tool dir) / `None` for the root.
+    /// Classify a path under the mount: the root, a `/<tool>` dir, a `/<tool>/{args,result}.json`
+    /// file (the only files a tool dir holds), or anything else.
     enum Parsed<'a> {
         Root,
-        ToolDir(&'a str),
+        ToolDir,
         ToolFile(&'a str, &'a str), // (tool, "args.json" | "result.json")
         Other,
     }
     fn parse(p: &VPath) -> Parsed<'_> {
-        let parts: Vec<&str> = p.as_str().trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = p
+            .as_str()
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
         match *parts.as_slice() {
             [] => Parsed::Root,
-            [tool] => Parsed::ToolDir(tool),
-            [tool, file] if file == "args.json" || file == "result.json" => Parsed::ToolFile(tool, file),
+            [_] => Parsed::ToolDir,
+            [tool, file] if file == "args.json" || file == "result.json" => {
+                Parsed::ToolFile(tool, file)
+            }
             _ => Parsed::Other,
         }
     }
@@ -1114,17 +1445,39 @@ mod ferrousgate {
             "tools"
         }
         fn caps(&self) -> Caps {
-            Caps { read: true, write: true, list: true, mkdir: false, remove: false, rename: false }
+            Caps {
+                read: true,
+                write: true,
+                list: true,
+                mkdir: false,
+                remove: false,
+                rename: false,
+            }
         }
 
         async fn stat(&self, p: &VPath, c: &Caller) -> Result<Metadata> {
             match parse(p) {
-                Parsed::Root | Parsed::ToolDir(_) => Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }),
+                Parsed::Root | Parsed::ToolDir => Ok(Metadata {
+                    path: p.clone(),
+                    kind: FileKind::Dir,
+                    size: None,
+                    modified: None,
+                    content_type: None,
+                }),
                 Parsed::ToolFile(_, _) => {
                     let _ = c; // (tool existence check would require a tools/list — skipped; v1 trusts the path)
-                    Ok(Metadata { path: p.clone(), kind: FileKind::File, size: None, modified: None, content_type: Some("application/json".into()) })
+                    Ok(Metadata {
+                        path: p.clone(),
+                        kind: FileKind::File,
+                        size: None,
+                        modified: None,
+                        content_type: Some("application/json".into()),
+                    })
                 }
-                Parsed::Other => anyhow::bail!("{}: not a tool path (expected /<tool> or /<tool>/{{args,result}}.json)", p.as_str()),
+                Parsed::Other => anyhow::bail!(
+                    "{}: not a tool path (expected /<tool> or /<tool>/{{args,result}}.json)",
+                    p.as_str()
+                ),
             }
         }
 
@@ -1132,11 +1485,26 @@ mod ferrousgate {
             match parse(p) {
                 Parsed::Root => {
                     let names = self.list_tools(c).await?;
-                    Ok(names.into_iter().map(|n| DirEntry { name: n, kind: FileKind::Dir, size: None }).collect())
+                    Ok(names
+                        .into_iter()
+                        .map(|n| DirEntry {
+                            name: n,
+                            kind: FileKind::Dir,
+                            size: None,
+                        })
+                        .collect())
                 }
-                Parsed::ToolDir(_) => Ok(vec![
-                    DirEntry { name: "args.json".into(), kind: FileKind::File, size: None },
-                    DirEntry { name: "result.json".into(), kind: FileKind::File, size: None },
+                Parsed::ToolDir => Ok(vec![
+                    DirEntry {
+                        name: "args.json".into(),
+                        kind: FileKind::File,
+                        size: None,
+                    },
+                    DirEntry {
+                        name: "result.json".into(),
+                        kind: FileKind::File,
+                        size: None,
+                    },
                 ]),
                 _ => anyhow::bail!("{}: not a directory", p.as_str()),
             }
@@ -1162,7 +1530,8 @@ mod ferrousgate {
             let args: serde_json::Value = if data.is_empty() {
                 serde_json::Value::Object(serde_json::Map::new())
             } else {
-                serde_json::from_slice(&data).with_context(|| format!("parsing {} as JSON args for {}", p.as_str(), tool))?
+                serde_json::from_slice(&data)
+                    .with_context(|| format!("parsing {} as JSON args for {}", p.as_str(), tool))?
             };
             let result = self.call_tool(tool, args, c).await?;
             let mut map = self.inflight.lock().await;
@@ -1173,7 +1542,10 @@ mod ferrousgate {
             anyhow::bail!("{}: tool catalog has no mkdir — tools are discovered from ferrousgate's tools/list", p.as_str())
         }
         async fn remove(&self, p: &VPath, _r: bool, _c: &Caller) -> Result<()> {
-            anyhow::bail!("{}: tool catalog has no remove — manage gated tools via ferrousgate / SpiceDB", p.as_str())
+            anyhow::bail!(
+                "{}: tool catalog has no remove — manage gated tools via ferrousgate / SpiceDB",
+                p.as_str()
+            )
         }
         async fn rename(&self, from: &VPath, _to: &VPath, _c: &Caller) -> Result<()> {
             anyhow::bail!("{}: tool catalog has no rename", from.as_str())
@@ -1202,24 +1574,45 @@ mod tests {
         let ws = Workspace::new().mount("/", r);
         let c = Caller::default();
         // mkdir + write + list + read + remove
-        ws.write(&VPath::new("/a/b/x.txt"), Bytes::from_static(b"hi")).await.expect("write");
-        ws.write(&VPath::new("/a/b/y.txt"), Bytes::from_static(b"yo")).await.expect("write");
-        ws.write(&VPath::new("/a/c.txt"), Bytes::from_static(b"c")).await.expect("write");
-        let mut names: Vec<String> = ws.list(&VPath::new("/a")).await.expect("list").into_iter().map(|e| e.name).collect();
+        ws.write(&VPath::new("/a/b/x.txt"), Bytes::from_static(b"hi"))
+            .await
+            .expect("write");
+        ws.write(&VPath::new("/a/b/y.txt"), Bytes::from_static(b"yo"))
+            .await
+            .expect("write");
+        ws.write(&VPath::new("/a/c.txt"), Bytes::from_static(b"c"))
+            .await
+            .expect("write");
+        let mut names: Vec<String> = ws
+            .list(&VPath::new("/a"))
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
         names.sort();
         assert_eq!(names, vec!["b".to_owned(), "c.txt".to_owned()]); // `b` is a dir, `c.txt` a file
-        assert_eq!(ws.read(&VPath::new("/a/b/x.txt")).await.expect("read"), Bytes::from_static(b"hi"));
+        assert_eq!(
+            ws.read(&VPath::new("/a/b/x.txt")).await.expect("read"),
+            Bytes::from_static(b"hi")
+        );
         // bash: `cat /a/b/x.txt /a/b/y.txt`
         let out = ws.execute("cat /a/b/x.txt /a/b/y.txt").await.expect("exec");
         assert_eq!(out.stdout, Bytes::from_static(b"hiyo"));
         // bash: `ls /a` then a pipe + redirect
-        let out = ws.execute("echo line1 | cat > /a/d.txt").await.expect("exec");
+        let out = ws
+            .execute("echo line1 | cat > /a/d.txt")
+            .await
+            .expect("exec");
         assert_eq!(out.redirected_to, Some(VPath::new("/a/d.txt")));
-        assert_eq!(ws.read(&VPath::new("/a/d.txt")).await.expect("read"), Bytes::from_static(b"line1\n"));
+        assert_eq!(
+            ws.read(&VPath::new("/a/d.txt")).await.expect("read"),
+            Bytes::from_static(b"line1\n")
+        );
         // glob: `cat /a/b/*.txt | wc -l`
         let out = ws.execute("cat /a/b/*.txt | wc -l").await.expect("exec");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0"); // "hiyo" has no newline ⇒ 0 lines (str::lines)
-        // recursive remove (no `rm` builtin yet — go through the resource directly)
+                                                                      // recursive remove (no `rm` builtin yet — go through the resource directly)
         assert!(ws.list(&VPath::new("/a/b")).await.is_ok());
         let (res, rel) = ws.resolve(&VPath::new("/a/b")).expect("resolve");
         res.remove(&rel, true, &c).await.expect("remove");

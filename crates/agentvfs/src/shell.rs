@@ -62,13 +62,21 @@ impl CommandRegistry {
 
     /// Look up `name`, preferring an override for `(resource, ext)`.
     #[must_use]
-    pub fn lookup(&self, name: &str, resource: Option<&str>, ext: Option<&str>) -> Option<Arc<dyn Command>> {
+    pub fn lookup(
+        &self,
+        name: &str,
+        resource: Option<&str>,
+        ext: Option<&str>,
+    ) -> Option<Arc<dyn Command>> {
         let n = name.to_owned();
         let try_scope = |s: CmdScope| self.cmds.get(&(n.clone(), s)).cloned();
         match (resource, ext) {
-            (Some(r), Some(e)) => try_scope(CmdScope::ResourceExt { resource: r.to_owned(), ext: e.to_owned() })
-                .or_else(|| try_scope(CmdScope::Resource(r.to_owned())))
-                .or_else(|| try_scope(CmdScope::Ext(e.to_owned()))),
+            (Some(r), Some(e)) => try_scope(CmdScope::ResourceExt {
+                resource: r.to_owned(),
+                ext: e.to_owned(),
+            })
+            .or_else(|| try_scope(CmdScope::Resource(r.to_owned())))
+            .or_else(|| try_scope(CmdScope::Ext(e.to_owned()))),
             (Some(r), None) => try_scope(CmdScope::Resource(r.to_owned())),
             (None, Some(e)) => try_scope(CmdScope::Ext(e.to_owned())),
             (None, None) => None,
@@ -96,9 +104,15 @@ struct Stage {
 pub async fn run_pipeline(ws: &Workspace, cmdline: &str) -> Result<ExecOutput> {
     let (stages, redirect) = parse(cmdline)?;
     if stages.is_empty() {
-        return Ok(ExecOutput { stdout: Bytes::new(), redirected_to: None });
+        return Ok(ExecOutput {
+            stdout: Bytes::new(),
+            redirected_to: None,
+        });
     }
-    let ctx = CommandCtx { ws, caller: ws_caller(ws) };
+    let ctx = CommandCtx {
+        ws,
+        caller: ws_caller(ws),
+    };
     let mut stdin = Bytes::new();
     for stage in &stages {
         // glob-expand args against the VFS
@@ -112,9 +126,15 @@ pub async fn run_pipeline(ws: &Workspace, cmdline: &str) -> Result<ExecOutput> {
     }
     if let Some(path) = redirect {
         ws.write(&path, stdin).await?;
-        Ok(ExecOutput { stdout: Bytes::new(), redirected_to: Some(path) })
+        Ok(ExecOutput {
+            stdout: Bytes::new(),
+            redirected_to: Some(path),
+        })
     } else {
-        Ok(ExecOutput { stdout: stdin, redirected_to: None })
+        Ok(ExecOutput {
+            stdout: stdin,
+            redirected_to: None,
+        })
     }
 }
 
@@ -148,7 +168,10 @@ fn parse(cmdline: &str) -> Result<(Vec<Stage>, Option<VPath>)> {
         if piece.is_empty() {
             anyhow::bail!("agentvfs: empty pipeline stage");
         }
-        stages.push(Stage { name: piece[0].clone(), args: piece[1..].to_vec() });
+        stages.push(Stage {
+            name: piece[0].clone(),
+            args: piece[1..].to_vec(),
+        });
     }
     Ok((stages, redirect))
 }
@@ -206,8 +229,11 @@ async fn expand_globs(ws: &Workspace, args: &[String]) -> Vec<String> {
         };
         match ws.list(&parent).await {
             Ok(entries) => {
-                let mut matched: Vec<String> =
-                    entries.iter().filter(|e| pattern.matches(&e.name)).map(|e| parent.join(&e.name).as_str().to_owned()).collect();
+                let mut matched: Vec<String> = entries
+                    .iter()
+                    .filter(|e| pattern.matches(&e.name))
+                    .map(|e| parent.join(&e.name).as_str().to_owned())
+                    .collect();
                 if matched.is_empty() {
                     out.push(a.clone()); // bash leaves an unmatched glob literal
                 } else {
@@ -245,7 +271,7 @@ pub(crate) mod builtins {
     fn s(b: &Bytes) -> String {
         String::from_utf8_lossy(b).into_owned()
     }
-    fn paths<'a>(args: &'a [String]) -> impl Iterator<Item = &'a String> {
+    fn paths(args: &[String]) -> impl Iterator<Item = &String> {
         args.iter().filter(|a| !a.starts_with('-'))
     }
 
@@ -294,7 +320,12 @@ pub(crate) mod builtins {
     pub struct Echo;
     #[async_trait]
     impl Command for Echo {
-        async fn run(&self, args: &[String], _stdin: Bytes, _ctx: &CommandCtx<'_>) -> Result<Bytes> {
+        async fn run(
+            &self,
+            args: &[String],
+            _stdin: Bytes,
+            _ctx: &CommandCtx<'_>,
+        ) -> Result<Bytes> {
             Ok(Bytes::from(format!("{}\n", args.join(" "))))
         }
     }
@@ -305,7 +336,10 @@ pub(crate) mod builtins {
     impl Command for Grep {
         async fn run(&self, args: &[String], stdin: Bytes, ctx: &CommandCtx<'_>) -> Result<Bytes> {
             let mut it = paths(args);
-            let pat = it.next().ok_or_else(|| anyhow::anyhow!("grep: missing PATTERN"))?.clone();
+            let pat = it
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("grep: missing PATTERN"))?
+                .clone();
             let files: Vec<&String> = it.collect();
             let mut out = String::new();
             let mut push_matches = |text: &str| {
@@ -369,7 +403,9 @@ pub(crate) mod builtins {
                 .and_then(|w| w[1].parse().ok())
                 .unwrap_or(10);
             let text = {
-                let files: Vec<&String> = paths(args).filter(|a| a.parse::<usize>().is_err()).collect();
+                let files: Vec<&String> = paths(args)
+                    .filter(|a| a.parse::<usize>().is_err())
+                    .collect();
                 if files.is_empty() {
                     s(&stdin)
                 } else {
@@ -380,7 +416,9 @@ pub(crate) mod builtins {
                     t
                 }
             };
-            Ok(Bytes::from(text.lines().take(n).collect::<Vec<_>>().join("\n") + "\n"))
+            Ok(Bytes::from(
+                text.lines().take(n).collect::<Vec<_>>().join("\n") + "\n",
+            ))
         }
     }
 
