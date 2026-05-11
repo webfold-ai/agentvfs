@@ -8,9 +8,9 @@
 //!     "cmdline": "cat /repo/x | grep y | wc -l", "caller": { "subject": …, "token": …, "tenant": … } }`
 //!   → `{ "stdout": "<utf-8-lossy>", "redirected_to": "/work/out.txt" | null }`. The `mounts` are
 //!   resolved with the same spec parser the `agentvfs run --mount` CLI uses (`ram`, `disk:/host/root`,
-//!   `s3:bucket[/prefix]`, `github:owner/repo[@ref]`, `lakehouse:url`, `ferrousgate:url` — per the
-//!   build's features). `caller` is optional; its `token` is forwarded to ferrousgate-backed resources
-//!   (confused-deputy: the workspace acts as the caller, not as the service).
+//!   `s3:bucket[/prefix]`, `github:owner/repo[@ref]`, `lakehouse:<spice-url>`, `ferrousgate:<gate-url>`,
+//!   `mem:<mem-server-url>` — per the build's features). `caller` is optional; its `token` is forwarded
+//!   to ferrousgate-backed resources (confused-deputy: the workspace acts as the caller, not as the service).
 //!
 //! ## Auth
 //! Optional shared secret on the caller→agentvfs hop: set `AGENTVFS_HTTP_TOKEN` and `/execute`

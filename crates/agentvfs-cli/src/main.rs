@@ -3,8 +3,9 @@
 //! Subcommands: `run '<cmdline>'` (one-shot), `info` (mount table), `serve [--port 8770]` (expose
 //! `execute` over HTTP — the `agent-worker` `vfs_execute` sidecar), `mount`/`snapshot`/`restore`
 //! (TODO). Mounts via repeatable `--mount /path=spec` flags (`ram`, `disk:/host/root`,
-//! `s3:bucket[/prefix]`, `github:owner/repo[@ref]`, `lakehouse:url`, `ferrousgate:url` — per the
-//! build's features); the workspace-config TOML, FUSE mount, and snapshot/restore are TODO.
+//! `s3:bucket[/prefix]`, `github:owner/repo[@ref]`, `lakehouse:<spice-url>`, `ferrousgate:<gate-url>`,
+//! `mem:<mem-server-url>` — per the build's features); the workspace-config TOML, FUSE mount, and
+//! snapshot/restore are TODO.
 //!
 //! Logs → stderr (stdout stays clean for command output); level via `RUST_LOG` (default
 //! `info,agentvfs=debug`). If `OTEL_EXPORTER_OTLP_ENDPOINT` is set, spans also export there
@@ -167,10 +168,10 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
         Some(("lakehouse", config)) => Ok(Arc::new(agentvfs::resources::LakehouseResource::new(config).with_context(|| format!("building lakehouse resource from `{spec}`"))?)),
         #[cfg(feature = "ferrousgate")]
         Some(("ferrousgate", config)) => Ok(Arc::new(agentvfs::resources::FerrousgateResource::new(config).with_context(|| format!("building ferrousgate resource from `{spec}`"))?)),
-        // mem: — TODO, behind the `mem` cargo feature
+        #[cfg(feature = "mem")]
+        Some(("mem", config)) => Ok(Arc::new(agentvfs::resources::MemResource::new(config))),
         _ => anyhow::bail!(
-            "unknown mount spec `{spec}` — supported in this build: `ram`{}. The remaining remote \
-             resources (mem) are TODO and feature-gated; see the README.",
+            "unknown mount spec `{spec}` — supported in this build: `ram`{}; see the README.",
             {
                 let mut hint = String::new();
                 if cfg!(feature = "disk") { hint.push_str(", `disk:/host/root`"); }
@@ -178,6 +179,7 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
                 if cfg!(feature = "github") { hint.push_str(", `github:<owner>/<repo>[@<ref>]`"); }
                 if cfg!(feature = "lakehouse") { hint.push_str(", `lakehouse:<spice-url>` (e.g. `lakehouse:http://spiced:8090`)"); }
                 if cfg!(feature = "ferrousgate") { hint.push_str(", `ferrousgate:<gate-url>` (e.g. `ferrousgate:http://ferrousgate:4999`)"); }
+                if cfg!(feature = "mem") { hint.push_str(", `mem:<mem-server-url>` (e.g. `mem:http://mem-server:7785`)"); }
                 hint
             }
         ),

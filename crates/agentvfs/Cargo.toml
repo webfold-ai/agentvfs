@@ -28,7 +28,7 @@ disk = []                       # the local-dir Resource (real)
 s3 = ["dep:object_store"]                # S3-compatible Resource (RustFS/R2/Wasabi/SeaweedFS/AWS) — real
 github = ["dep:reqwest"]        # mount a repo's tree as files — stub
 lakehouse = ["dep:reqwest"]     # mount the Iceberg lakehouse via Spice (cat .parquet => SQL) — stub
-mem = ["dep:reqwest"]           # mount the `mem` memory layer — stub
+mem = ["dep:reqwest"]           # mount the `mem` memory layer as files (mem-server /list + /get) — real, read-only
 ferrousgate = ["dep:reqwest"]   # mount the MCP tool catalog as files — stub
 config = ["dep:toml"]           # parse a workspace mount-config TOML
 fuse = []                       # `agentvfs mount` — expose the workspace as a real FUSE fs (stub; needs `fuser`)

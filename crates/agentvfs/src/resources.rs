@@ -3,12 +3,13 @@
 //! - [`RamResource`] (always available) — an in-memory tree; the per-agent-run scratch space and the
 //!   test fixture. Mirrors Mirage's `RAMResource`.
 //! - [`DiskResource`] (`disk` feature, default) — a real local directory, sandboxed to its root.
-//! - feature-gated **stubs** for the remote backends — `S3Resource` (`s3` — RustFS/R2/Wasabi/SeaweedFS),
+//! - feature-gated remote backends — `S3Resource` (`s3` — RustFS/R2/Wasabi/SeaweedFS),
 //!   `GitHubResource` (`github` — mount a repo's tree), `LakehouseResource` (`lakehouse` — Iceberg via
 //!   Spice; `cat /lake/ns/table.parquet | jq …` ⇒ a SQL query under the hood), `MemResource` (`mem` —
-//!   the memory layer as files), `FerrousgateResource` (`ferrousgate` — the MCP tool catalog as files:
-//!   write args, read results). Each has the right `id()`/`caps()` and method shapes; the bodies
-//!   `bail!` with what they'd do. Tenant-data resources MUST forward the `Caller` to ferrousgate.
+//!   the memory layer as files: `…/<tenant>/<kind>/<id>/{facts,episodes}/<id>.json`, read-only over
+//!   `mem-server`'s `/list` + `/get`), `FerrousgateResource` (`ferrousgate` — the MCP tool catalog as
+//!   files: write args, read results). Tenant-data resources forward the `Caller` to ferrousgate
+//!   (confused-deputy stop — query as the caller, not as the worker).
 
 use crate::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
 use async_trait::async_trait;
@@ -275,34 +276,9 @@ mod disk {
     }
 }
 
-// ── feature-gated remote-backend stubs ──────────────────────────────────────
-// Each carries the right id()/caps() + method shapes; bodies bail! with what they'd do.
-// Pattern: `let _ = (path, caller); anyhow::bail!("…not implemented yet — TODO: …")`.
-
-macro_rules! stub_resource {
-    ($feat:literal, $name:ident, $id:literal, $caps:expr, $what:literal $(, fields { $($f:ident : $t:ty),* $(,)? })?) => {
-        #[cfg(feature = $feat)]
-        pub struct $name { $($(pub $f: $t,)*)? }
-        #[cfg(feature = $feat)]
-        impl $name {
-            #[must_use]
-            pub fn new($($($f: $t),*)?) -> Self { Self { $($($f,)*)? } }
-        }
-        #[cfg(feature = $feat)]
-        #[async_trait]
-        impl Resource for $name {
-            fn id(&self) -> &str { $id }
-            fn caps(&self) -> Caps { $caps }
-            async fn stat(&self, p: &VPath, c: &Caller) -> Result<Metadata> { let _ = (p, c); anyhow::bail!(concat!($id, ": ", $what, " — stat not implemented yet")) }
-            async fn read(&self, p: &VPath, c: &Caller) -> Result<Bytes> { let _ = (p, c); anyhow::bail!(concat!($id, ": ", $what, " — read not implemented yet")) }
-            async fn list(&self, p: &VPath, c: &Caller) -> Result<Vec<DirEntry>> { let _ = (p, c); anyhow::bail!(concat!($id, ": ", $what, " — list not implemented yet")) }
-            async fn write(&self, p: &VPath, data: Bytes, c: &Caller) -> Result<()> { let _ = (p, data, c); anyhow::bail!(concat!($id, ": ", $what, " — write not implemented yet")) }
-            async fn mkdir(&self, p: &VPath, c: &Caller) -> Result<()> { let _ = (p, c); anyhow::bail!(concat!($id, ": ", $what, " — mkdir not implemented yet")) }
-            async fn remove(&self, p: &VPath, recursive: bool, c: &Caller) -> Result<()> { let _ = (p, recursive, c); anyhow::bail!(concat!($id, ": ", $what, " — remove not implemented yet")) }
-            async fn rename(&self, from: &VPath, to: &VPath, c: &Caller) -> Result<()> { let _ = (from, to, c); anyhow::bail!(concat!($id, ": ", $what, " — rename not implemented yet")) }
-        }
-    };
-}
+// ── feature-gated remote-backend resources ──────────────────────────────────
+// Each is its own module below (`s3`, `github`, `lakehouse`, `mem`, `ferrousgate`), feature-gated.
+// They're all implemented now; any future stub should still forward the `Caller` to ferrousgate.
 
 // S3-compatible (RustFS / R2 / Wasabi / SeaweedFS / AWS). Real, behind the `s3` feature — built on
 // `object_store`'s `AmazonS3`. `mkdir` is a no-op (S3 has no real directories — the prefix springs
@@ -783,10 +759,229 @@ mod lakehouse {
     }
 }
 
-// Mem: mount the `mem` memory layer. `/mem/<scope>/facts`, `/mem/<scope>/episodes/<id>.json`.
-// TODO: hit the mem-server HTTP API; Caller-scoped via ferrousgate.
-stub_resource!("mem", MemResource, "mem", Caps::full(), "the mem memory layer",
-    fields { mem_url: String });
+// Mem: mount the `mem` memory layer as files — read-only browse over mem-server's HTTP API.
+#[cfg(feature = "mem")]
+pub use mem::MemResource;
+
+#[cfg(feature = "mem")]
+mod mem {
+    use super::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
+    use anyhow::Context;
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use serde::{Deserialize, Serialize};
+
+    const USER_AGENT: &str = "agentvfs/0.1 (+https://tasmanian.cloud)";
+    /// Cap on items pulled per `list` / per episode-file `read` scan.
+    const LIST_LIMIT: usize = 1000;
+
+    /// Mount the `mem` memory layer (`mem-server`'s HTTP API) as a subtree. Path = scope + tier:
+    /// - `/`, `/<tenant>`, `/<tenant>/<kind>` — directories, but *not enumerable* (mem has no
+    ///   "list scopes" API — you address a full scope by path).
+    /// - `/<tenant>/<kind>/<id>` — a memory scope; `ls` shows `facts/` and `episodes/`.
+    /// - `/<tenant>/<kind>/<id>/facts/` — one `<fact-uuid>.json` per live fact (via `POST /list`).
+    /// - `/<tenant>/<kind>/<id>/facts/<uuid>.json` — that fact's `MemoryItem` JSON (via `POST /get`).
+    /// - `/<tenant>/<kind>/<id>/episodes/` — one `<episode-uuid>.json` per recent episode.
+    /// - `/<tenant>/<kind>/<id>/episodes/<uuid>.json` — that episode's `MemoryItem` JSON (found by
+    ///   scanning the recent-episodes list — there's no per-episode `get` endpoint yet).
+    ///
+    /// Read-only: writing memory is `mem-server`'s `POST /write` (LLM extraction + bi-temporal
+    /// resolution), not a file write. The `Caller`'s `token` is forwarded as `Authorization: Bearer`
+    /// — confused-deputy stop: when mem-server is fronted by ferrousgate, that's the per-caller authz.
+    pub struct MemResource {
+        http: reqwest::Client,
+        mem_url: String,
+    }
+
+    // ── the bits of mem-server's wire types we need (kept local — agentvfs and mem are separate repos) ──
+    #[derive(Serialize)]
+    struct Scope<'a> {
+        tenant: &'a str,
+        kind: &'a str,
+        id: &'a str,
+    }
+    #[derive(Serialize)]
+    struct ListReq<'a> {
+        scope: Scope<'a>,
+        tiers: &'a [&'a str],
+        limit: usize,
+    }
+    #[derive(Serialize)]
+    struct GetReq<'a> {
+        scope: Scope<'a>,
+        fact_id: &'a str,
+    }
+    #[derive(Deserialize)]
+    struct ListResp {
+        #[serde(default)]
+        items: Vec<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct GetResp {
+        #[serde(default)]
+        item: Option<serde_json::Value>,
+    }
+
+    impl MemResource {
+        pub fn new(mem_url: impl Into<String>) -> Self {
+            // Builder is infallible here (no custom TLS roots etc.); fall back to the default client.
+            let http = reqwest::Client::builder().user_agent(USER_AGENT).build().unwrap_or_default();
+            Self { http, mem_url: mem_url.into() }
+        }
+
+        async fn post_json<B: Serialize, R: serde::de::DeserializeOwned>(&self, path: &str, body: &B, caller: &Caller) -> Result<R> {
+            let url = format!("{}/{}", self.mem_url.trim_end_matches('/'), path.trim_start_matches('/'));
+            let mut req = self.http.post(&url).json(body);
+            if let Some(t) = caller.token.as_deref().filter(|t| !t.is_empty()) {
+                req = req.bearer_auth(t);
+            }
+            let resp = req.send().await.with_context(|| format!("POST {url}"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                anyhow::bail!("mem-server {url} returned {status}: {}", body.trim());
+            }
+            resp.json::<R>().await.with_context(|| format!("parsing JSON from {url}"))
+        }
+
+        async fn list_items(&self, scope: Scope<'_>, tier: &str, caller: &Caller) -> Result<Vec<serde_json::Value>> {
+            let resp: ListResp = self.post_json("list", &ListReq { scope, tiers: &[tier], limit: LIST_LIMIT }, caller).await?;
+            Ok(resp.items)
+        }
+    }
+
+    /// `MemoryItem.ref_id` (a UUID string), if present.
+    fn item_ref_id(item: &serde_json::Value) -> Option<&str> {
+        item.get("ref_id").and_then(serde_json::Value::as_str)
+    }
+
+    fn parts(p: &VPath) -> Vec<&str> {
+        p.as_str().trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect()
+    }
+
+    /// Strip a trailing `.json` (or any extension) from a leaf filename → the bare id.
+    fn id_of(fname: &str) -> &str {
+        fname.rsplit_once('.').map_or(fname, |(stem, _)| stem)
+    }
+
+    fn dir(p: &VPath) -> Metadata {
+        Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }
+    }
+    fn json_file(p: &VPath) -> Metadata {
+        Metadata { path: p.clone(), kind: FileKind::File, size: None, modified: None, content_type: Some("application/json".into()) }
+    }
+    fn pretty(v: &serde_json::Value) -> Bytes {
+        let mut s = serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string());
+        s.push('\n');
+        Bytes::from(s)
+    }
+
+    const READONLY: &str = "mem mount is read-only — write memory via mem-server's POST /write (LLM extraction + bi-temporal resolution), not the VFS";
+
+    #[async_trait]
+    impl Resource for MemResource {
+        fn id(&self) -> &str {
+            "mem"
+        }
+        fn caps(&self) -> Caps {
+            Caps::read_only()
+        }
+
+        async fn stat(&self, p: &VPath, _c: &Caller) -> Result<Metadata> {
+            match *parts(p).as_slice() {
+                [] | [_] | [_, _] | [_, _, _] | [_, _, _, "facts" | "episodes"] => Ok(dir(p)),
+                [_, _, _, "facts" | "episodes", _] => Ok(json_file(p)),
+                [_, _, _, other] => anyhow::bail!("{}: no such subdir `{other}` — expected `facts/` or `episodes/`", p.as_str()),
+                _ => anyhow::bail!("{}: too many path segments (expected /<tenant>/<kind>/<id>/{{facts,episodes}}[/<id>.json])", p.as_str()),
+            }
+        }
+
+        async fn list(&self, p: &VPath, c: &Caller) -> Result<Vec<DirEntry>> {
+            match *parts(p).as_slice() {
+                [tenant, kind, id, tier @ ("facts" | "episodes")] => {
+                    let api_tier = if tier == "facts" { "semantic" } else { "episodic" };
+                    let items = self.list_items(Scope { tenant, kind, id }, api_tier, c).await?;
+                    Ok(items
+                        .iter()
+                        .filter_map(|it| {
+                            let rid = item_ref_id(it)?;
+                            let size = it.get("text").and_then(serde_json::Value::as_str).map(|t| t.len() as u64);
+                            Some(DirEntry { name: format!("{rid}.json"), kind: FileKind::File, size })
+                        })
+                        .collect())
+                }
+                [_, _, _] => Ok(vec![
+                    DirEntry { name: "facts".to_owned(), kind: FileKind::Dir, size: None },
+                    DirEntry { name: "episodes".to_owned(), kind: FileKind::Dir, size: None },
+                ]),
+                [_, _, _, other] => anyhow::bail!("{}: no such subdir `{other}` — expected `facts/` or `episodes/`", p.as_str()),
+                [] | [_] | [_, _] => anyhow::bail!(
+                    "{}: not enumerable — mem has no scope index; address a full scope: /<tenant>/<kind>/<id>/{{facts,episodes}}",
+                    p.as_str()
+                ),
+                _ => anyhow::bail!("{}: not a directory", p.as_str()),
+            }
+        }
+
+        async fn read(&self, p: &VPath, c: &Caller) -> Result<Bytes> {
+            match *parts(p).as_slice() {
+                [tenant, kind, id, "facts", fname] => {
+                    let resp: GetResp = self
+                        .post_json("get", &GetReq { scope: Scope { tenant, kind, id }, fact_id: id_of(fname) }, c)
+                        .await?;
+                    match resp.item {
+                        Some(v) => Ok(pretty(&v)),
+                        None => anyhow::bail!("{}: no such fact under that scope", p.as_str()),
+                    }
+                }
+                [tenant, kind, id, "episodes", fname] => {
+                    let want = id_of(fname);
+                    let items = self.list_items(Scope { tenant, kind, id }, "episodic", c).await?;
+                    match items.into_iter().find(|it| item_ref_id(it) == Some(want)) {
+                        Some(v) => Ok(pretty(&v)),
+                        None => anyhow::bail!("{}: no such episode in the recent window (or it aged out)", p.as_str()),
+                    }
+                }
+                [_, _, _, "facts" | "episodes"] | [] | [_] | [_, _] | [_, _, _] => {
+                    anyhow::bail!("{}: is a directory", p.as_str())
+                }
+                _ => anyhow::bail!("{}: not a regular file (expected /<tenant>/<kind>/<id>/{{facts,episodes}}/<id>.json)", p.as_str()),
+            }
+        }
+
+        async fn write(&self, p: &VPath, _data: Bytes, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: {READONLY}", p.as_str())
+        }
+        async fn mkdir(&self, p: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: {READONLY}", p.as_str())
+        }
+        async fn remove(&self, p: &VPath, _recursive: bool, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: {READONLY} (forget via POST /forget)", p.as_str())
+        }
+        async fn rename(&self, from: &VPath, _to: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: {READONLY}", from.as_str())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{id_of, parts, VPath};
+
+        #[test]
+        fn id_strips_extension() {
+            assert_eq!(id_of("a1b2.json"), "a1b2");
+            assert_eq!(id_of("no-ext"), "no-ext");
+            assert_eq!(id_of("a.b.json"), "a.b");
+        }
+
+        #[test]
+        fn parts_splits_and_trims() {
+            let p = VPath::new("/t/user:u1/u1/facts/abc.json");
+            assert_eq!(parts(&p), vec!["t", "user:u1", "u1", "facts", "abc.json"]);
+            assert!(parts(&VPath::new("/")).is_empty());
+        }
+    }
+}
 
 // Ferrousgate: the MCP tool catalog as files — `/<tool>/args.json` (write JSON args) → invoke →
 // `/<tool>/result.json` (read result). Real, behind the `ferrousgate` feature — hand-rolled MCP

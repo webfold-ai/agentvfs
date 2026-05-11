@@ -345,7 +345,9 @@ pub(crate) mod builtins {
                     t
                 }
             };
-            let l = text.lines().count();
+            // `wc -l` counts newline *characters* (so a file with no trailing `\n` has one fewer
+            // "line" than `str::lines()` would yield) — match coreutils, which the tests expect.
+            let l = text.bytes().filter(|&b| b == b'\n').count();
             if lines_only {
                 Ok(Bytes::from(format!("{l}\n")))
             } else {

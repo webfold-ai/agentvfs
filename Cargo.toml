@@ -7,7 +7,7 @@ members = ["crates/*"]
 #                   builtins + user commands + per-(resource,filetype) overrides), a tiny pipeline
 #                   interpreter (`cmd | cmd > path` + globs), snapshot/restore, the dispatcher+cache.
 #                   Resources: RAM + Disk (real); S3/RustFS, GitHub, Lakehouse (Spice/Iceberg), Mem,
-#                   Ferrousgate (MCP tools as files) — feature-gated stubs. `fuse` + `mcp` features stubbed.
+#                   Ferrousgate (MCP tools as files) — all real, feature-gated. `fuse` + `mcp` features stubbed.
 #   agentvfs-cli  — `agentvfs run '<cmdline>'`, `mount <path>` (FUSE), `snapshot`/`restore`, against a
 #                   workspace config TOML (mountpoint -> resource).
 #
