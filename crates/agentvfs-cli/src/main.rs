@@ -2,10 +2,12 @@
 //!
 //! Subcommands: `run '<cmdline>'` (one-shot), `info` (mount table), `serve [--port 8770]` (expose
 //! `execute` over HTTP — the `agent-worker` `vfs_execute` sidecar), `snapshot <tar>` / `restore <tar>`
-//! (the snapshotable mounts ↔ a tar archive), `mount` (FUSE — TODO). Mounts via repeatable
+//! (the snapshotable mounts ↔ a tar archive), `mount` (FUSE — TODO). Mounts come from `--config <toml>`
+//! (a `[mounts]` table of `"/path" = "<spec>"` — see `workspace.example.toml`) and/or repeatable
 //! `--mount /path=spec` flags (`ram`, `disk:/host/root`, `s3:bucket[/prefix]`, `github:owner/repo[@ref]`,
-//! `lakehouse:<spice-url>`, `ferrousgate:<gate-url>`, `mem:<mem-server-url>` — per the build's features);
-//! the workspace-config TOML and the FUSE mount are still TODO.
+//! `lakehouse:<spice-url>`, `ferrousgate:<gate-url>`, `mem:<mem-server-url>` — per the build's features;
+//! `--mount` overrides a config entry on a clashing path; neither given ⇒ a bare RAM scratch at `/`).
+//! The FUSE mount is still TODO.
 //!
 //! Logs → stderr (stdout stays clean for command output); level via `RUST_LOG` (default
 //! `info,agentvfs=debug`). If `OTEL_EXPORTER_OTLP_ENDPOINT` is set, spans also export there
@@ -30,6 +32,10 @@ mod http;
     about = "A unified virtual filesystem for AI agents"
 )]
 struct Cli {
+    /// Load the mount table from a TOML config (`[mounts]` of `"/path" = "<spec>"` — see
+    /// `workspace.example.toml`). `--mount` flags are layered on top (overriding on a clashing path).
+    #[arg(long, value_name = "FILE")]
+    config: Option<String>,
     /// Mount a resource: `--mount /path=ram` or `--mount /repo=disk:/abs/host/dir`. Repeatable.
     #[arg(long = "mount", value_name = "PATH=SPEC")]
     mounts: Vec<String>,
@@ -65,14 +71,36 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     let mut ws = Workspace::new();
-    if cli.mounts.is_empty() {
-        ws = ws.mount("/", Arc::new(RamResource::new())); // a bare RAM scratch by default
+    let mut any_mount = false;
+    // 1. config file (if any) — `[mounts]` of `"/path" = "<spec>"`.
+    #[cfg(feature = "config")]
+    if let Some(path) = cli.config.as_deref() {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading workspace config {path}"))?;
+        let cfg = agentvfs::config::WorkspaceConfig::from_toml(&text)?;
+        for (at, spec) in &cfg.mounts {
+            ws = ws.mount(
+                at,
+                build_resource(spec).with_context(|| format!("config mount {at}={spec}"))?,
+            );
+            any_mount = true;
+        }
     }
+    #[cfg(not(feature = "config"))]
+    if cli.config.is_some() {
+        anyhow::bail!("--config needs the `config` feature — rebuild with `--features config` (it's in the default set)");
+    }
+    // 2. --mount flags on top (override a config mount on the same path).
     for m in &cli.mounts {
         let (at, spec) = m
             .split_once('=')
             .with_context(|| format!("bad --mount (want PATH=SPEC): {m}"))?;
         ws = ws.mount(at, build_resource(spec)?);
+        any_mount = true;
+    }
+    // 3. nothing declared ⇒ a bare RAM scratch at `/`.
+    if !any_mount {
+        ws = ws.mount("/", Arc::new(RamResource::new()));
     }
 
     match cli.cmd {

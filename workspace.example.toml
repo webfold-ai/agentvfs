@@ -1,11 +1,15 @@
-# Example workspace mount config (DESIGN — config-file loading is TODO; the CLI v1 uses `--mount /p=spec` flags).
-# Each mountpoint -> a resource spec. Remote resources need their cargo feature enabled at build time.
+# Example workspace mount config. Load it with `agentvfs --config workspace.toml <subcommand>`.
+# Each entry is `mountpoint = "<spec>"` — the spec is exactly what `--mount /path=<spec>` takes
+# (so a config + ad-hoc `--mount` flags compose; `--mount` wins on a conflicting mountpoint).
+# Remote resources need their cargo feature enabled at build time (all are in the CLI's default set).
 
 [mounts]
-"/work"   = { type = "ram" }
-"/repo"   = { type = "disk", root = "/home/ctown/projects/twn-group" }
-# "/s3"   = { type = "s3", endpoint = "http://rustfs:9000", bucket = "lakehouse", key_prefix = "" }   # needs `--features s3`
-# "/github" = { type = "github", owner = "sanguinehost", repo = "agentvfs", ref = "main" }            # needs `--features github`
-# "/lake" = { type = "lakehouse", spice_url = "http://spiced:8090" }                                  # needs `--features lakehouse`
-# "/mem"  = { type = "mem", mem_url = "http://mem-server:7785" }                                       # needs `--features mem`
-# "/tools" = { type = "ferrousgate", gate_url = "https://gate.tasmanian.cloud" }                       # needs `--features ferrousgate`
+"/work" = "ram"
+"/repo" = "disk:/home/ctown/projects/twn-group"
+# "/s3"     = "s3:http://rustfs:9000/lakehouse"             # needs --features s3
+# "/github" = "github:sanguinehost/agentvfs@main"           # needs --features github
+# "/lake"   = "lakehouse:http://spiced:8090"                # needs --features lakehouse
+# "/mem"    = "mem:http://mem-server:7785"                  # needs --features mem
+# "/tools"  = "ferrousgate:https://gate.tasmanian.cloud"    # needs --features ferrousgate
+
+# (With neither --config nor --mount, `agentvfs` mounts a bare RAM scratch at `/`.)

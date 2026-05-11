@@ -21,6 +21,8 @@
 // Tests lean on `.expect(...)` / `.unwrap()` for setup — fine in test code; relax there only.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+#[cfg(feature = "config")]
+pub mod config;
 pub mod resources;
 pub mod shell;
 
