@@ -638,11 +638,151 @@ mod github {
     }
 }
 
-// Lakehouse: mount the Iceberg lakehouse via Spice. `/lake/<namespace>/<table>` — listing = catalog,
-// `cat <table>.parquet` (or `… | jq …`) ⇒ a `SELECT * FROM <ns>.<table>` against Spice's `/v1/sql`.
-// TODO: hit the Spice HTTP endpoint; forward the Caller to ferrousgate for tenant tables.
-stub_resource!("lakehouse", LakehouseResource, "lakehouse", Caps::read_only(), "Iceberg lakehouse via Spice",
-    fields { spice_url: String });
+// Lakehouse: mount the Iceberg lakehouse via Spice. `/<namespace>/<table>` — listing = catalog,
+// `cat /<ns>/<table>` ⇒ a `SELECT * FROM "<ns>"."<table>"` against Spice's `/v1/sql`, rendered as
+// NDJSON bytes (one JSON row per line — `… | jq` works directly). Read-only; writes belong on the
+// IcebergSink path (auspublic-core / extract4llm), not here. TODO: forward the Caller to ferrousgate
+// for tenant tables (currently uses a single static spice_url + no per-caller auth).
+#[cfg(feature = "lakehouse")]
+pub use lakehouse::LakehouseResource;
+
+#[cfg(feature = "lakehouse")]
+mod lakehouse {
+    use super::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
+    use anyhow::Context;
+    use async_trait::async_trait;
+    use bytes::Bytes;
+
+    const USER_AGENT: &str = "agentvfs/0.1 (+https://tasmanian.cloud)";
+
+    /// Mount the Iceberg lakehouse via Spice's HTTP `/v1/sql` endpoint. Tree shape:
+    /// - `/` → list namespaces (via `information_schema.schemata`)
+    /// - `/<ns>` → list tables in that namespace (via `information_schema.tables`)
+    /// - `/<ns>/<table>` → the table contents, as NDJSON (one JSON row per line)
+    ///
+    /// Read-only for v1. `cat /<ns>/<table>` runs `SELECT * FROM "<ns>"."<table>"` and renders the
+    /// rows — fine for catalogue + sample queries; large tables buffer the whole result in memory
+    /// (a streaming variant + `WHERE`/`LIMIT` via filename query-args are a follow-up).
+    pub struct LakehouseResource {
+        http: reqwest::Client,
+        spice_url: String,
+    }
+
+    impl LakehouseResource {
+        pub fn new(spice_url: impl Into<String>) -> Result<Self> {
+            let http = reqwest::Client::builder().user_agent(USER_AGENT).build().context("building reqwest client for lakehouse")?;
+            Ok(Self { http, spice_url: spice_url.into() })
+        }
+
+        async fn sql(&self, query: &str) -> Result<serde_json::Value> {
+            let url = format!("{}/v1/sql", self.spice_url.trim_end_matches('/'));
+            let resp = self
+                .http
+                .post(&url)
+                .header("Content-Type", "text/plain")
+                .body(query.to_owned())
+                .send()
+                .await
+                .with_context(|| format!("POST {url}"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                anyhow::bail!("Spice /v1/sql returned {status}: {}", body.trim());
+            }
+            resp.json::<serde_json::Value>().await.with_context(|| format!("parsing JSON from {url}"))
+        }
+    }
+
+    /// Pull rows out of a Spice `/v1/sql` response — bare array, or `{"rows"|"data": […]}` if a
+    /// build wraps it.
+    fn rows(v: &serde_json::Value) -> Vec<serde_json::Value> {
+        v.as_array()
+            .cloned()
+            .or_else(|| v.get("rows").and_then(serde_json::Value::as_array).cloned())
+            .or_else(|| v.get("data").and_then(serde_json::Value::as_array).cloned())
+            .unwrap_or_default()
+    }
+
+    fn parts(p: &VPath) -> Vec<&str> {
+        p.as_str().trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect()
+    }
+
+    fn sql_escape(s: &str) -> String {
+        s.replace('\'', "''")
+    }
+
+    #[async_trait]
+    impl Resource for LakehouseResource {
+        fn id(&self) -> &str {
+            "lakehouse"
+        }
+        fn caps(&self) -> Caps {
+            Caps::read_only()
+        }
+
+        async fn stat(&self, p: &VPath, _c: &Caller) -> Result<Metadata> {
+            match *parts(p).as_slice() {
+                [] => Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }),
+                [ns] => {
+                    let q = format!("SELECT 1 FROM information_schema.schemata WHERE schema_name = '{}' LIMIT 1", sql_escape(ns));
+                    if rows(&self.sql(&q).await?).is_empty() {
+                        anyhow::bail!("{}: no such namespace in the lakehouse", p.as_str());
+                    }
+                    Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None })
+                }
+                [_, _] => Ok(Metadata { path: p.clone(), kind: FileKind::File, size: None, modified: None, content_type: Some("application/x-ndjson".into()) }),
+                _ => anyhow::bail!("{}: too many path segments (expected /<namespace>/<table>)", p.as_str()),
+            }
+        }
+
+        async fn list(&self, p: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
+            match *parts(p).as_slice() {
+                [] => {
+                    let q = "SELECT DISTINCT table_schema AS name FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog')";
+                    let v = self.sql(q).await?;
+                    Ok(rows(&v).into_iter().filter_map(|r| r.get("name").and_then(serde_json::Value::as_str).map(|s| DirEntry { name: s.to_owned(), kind: FileKind::Dir, size: None })).collect())
+                }
+                [ns] => {
+                    let q = format!("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = '{}'", sql_escape(ns));
+                    let v = self.sql(&q).await?;
+                    Ok(rows(&v).into_iter().filter_map(|r| r.get("name").and_then(serde_json::Value::as_str).map(|s| DirEntry { name: s.to_owned(), kind: FileKind::File, size: None })).collect())
+                }
+                _ => anyhow::bail!("{}: not a directory (expected / or /<namespace>)", p.as_str()),
+            }
+        }
+
+        async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
+            let ps = parts(p);
+            let [&ns, &table] = ps.as_slice() else {
+                anyhow::bail!("{}: not a regular file (expected /<namespace>/<table>)", p.as_str());
+            };
+            // Treat any extension as cosmetic — `arxiv`, `arxiv.parquet`, `arxiv.json` all SELECT * the same.
+            let table_stem = table.rsplit_once('.').map_or(table, |(stem, _)| stem);
+            let q = format!("SELECT * FROM \"{}\".\"{}\"", ns.replace('"', "\"\""), table_stem.replace('"', "\"\""));
+            let v = self.sql(&q).await?;
+            let mut out = String::new();
+            for row in rows(&v) {
+                let line = serde_json::to_string(&row).unwrap_or_default();
+                out.push_str(&line);
+                out.push('\n');
+            }
+            Ok(Bytes::from(out))
+        }
+
+        async fn write(&self, p: &VPath, _data: Bytes, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: lakehouse mount is read-only — write via IcebergSink / extract4llm, not via the VFS", p.as_str())
+        }
+        async fn mkdir(&self, p: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: lakehouse mount is read-only", p.as_str())
+        }
+        async fn remove(&self, p: &VPath, _recursive: bool, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: lakehouse mount is read-only", p.as_str())
+        }
+        async fn rename(&self, from: &VPath, _to: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: lakehouse mount is read-only", from.as_str())
+        }
+    }
+}
 
 // Mem: mount the `mem` memory layer. `/mem/<scope>/facts`, `/mem/<scope>/episodes/<id>.json`.
 // TODO: hit the mem-server HTTP API; Caller-scoped via ferrousgate.

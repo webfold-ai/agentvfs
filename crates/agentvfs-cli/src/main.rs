@@ -84,15 +84,18 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
         Some(("s3", config)) => Ok(Arc::new(parse_s3(config).with_context(|| format!("building s3 resource from `{spec}`"))?)),
         #[cfg(feature = "github")]
         Some(("github", config)) => Ok(Arc::new(parse_github(config).with_context(|| format!("building github resource from `{spec}`"))?)),
-        // lakehouse:/mem:/tools: — TODO, each behind its cargo feature
+        #[cfg(feature = "lakehouse")]
+        Some(("lakehouse", config)) => Ok(Arc::new(agentvfs::resources::LakehouseResource::new(config).with_context(|| format!("building lakehouse resource from `{spec}`"))?)),
+        // mem:/tools: — TODO, each behind its cargo feature
         _ => anyhow::bail!(
             "unknown mount spec `{spec}` — supported in this build: `ram`{}. The remaining remote \
-             resources (lakehouse/mem/tools) are TODO and feature-gated; see the README.",
+             resources (mem/tools) are TODO and feature-gated; see the README.",
             {
                 let mut hint = String::new();
                 if cfg!(feature = "disk") { hint.push_str(", `disk:/host/root`"); }
                 if cfg!(feature = "s3") { hint.push_str(", `s3:<bucket>[/<prefix>]` or `s3:http(s)://<endpoint>/<bucket>[/<prefix>]`"); }
                 if cfg!(feature = "github") { hint.push_str(", `github:<owner>/<repo>[@<ref>]`"); }
+                if cfg!(feature = "lakehouse") { hint.push_str(", `lakehouse:<spice-url>` (e.g. `lakehouse:http://spiced:8090`)"); }
                 hint
             }
         ),
