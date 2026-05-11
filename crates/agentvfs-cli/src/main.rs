@@ -5,11 +5,20 @@
 //! (TODO). Mounts via repeatable `--mount /path=spec` flags (`ram`, `disk:/host/root`,
 //! `s3:bucket[/prefix]`, `github:owner/repo[@ref]`, `lakehouse:url`, `ferrousgate:url` — per the
 //! build's features); the workspace-config TOML, FUSE mount, and snapshot/restore are TODO.
+//!
+//! Logs → stderr (stdout stays clean for command output); level via `RUST_LOG` (default
+//! `info,agentvfs=debug`). If `OTEL_EXPORTER_OTLP_ENDPOINT` is set, spans also export there
+//! (OTLP/HTTP, batched); `OTEL_SERVICE_NAME` overrides the resource name (default `agentvfs`).
+//! `agentvfs serve` drains in-flight requests on Ctrl-C / `SIGTERM`.
 
 use agentvfs::{resources::RamResource, Workspace};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use opentelemetry_otlp::WithExportConfig as _;
 use std::sync::Arc;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
+use tracing_subscriber::Layer as _;
 
 mod http;
 
@@ -47,10 +56,7 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr) // keep stdout clean for command output
-        .init();
+    let otel = init_telemetry();
     let cli = Cli::parse();
 
     let mut ws = Workspace::new();
@@ -85,7 +91,67 @@ async fn main() -> Result<()> {
         Cmd::Snapshot { path } => anyhow::bail!("`agentvfs snapshot {path}` not implemented yet — see Workspace::snapshot (TODO: the `tar` dep)"),
         Cmd::Restore { path } => anyhow::bail!("`agentvfs restore {path}` not implemented yet — see Workspace::restore"),
     }
+    if let Some(p) = otel {
+        let _ = p.shutdown(); // flush pending spans
+    }
     Ok(())
+}
+
+/// Init the global `tracing` subscriber: env-filter (`RUST_LOG`, default `info,agentvfs=debug`) + a
+/// stderr fmt layer (stdout stays clean for `run`/`info` command output) + — if
+/// `OTEL_EXPORTER_OTLP_ENDPOINT` is set — an OTLP/HTTP batch span exporter. Returns the tracer
+/// provider, if any, so `main` can `shutdown()` it (flush) on the way out.
+fn init_telemetry() -> Option<opentelemetry_sdk::trace::TracerProvider> {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,agentvfs=debug".into());
+    let fmt = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).boxed();
+    let provider: Option<opentelemetry_sdk::trace::TracerProvider> = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .ok()
+        .filter(|e| !e.trim().is_empty())
+        .and_then(|endpoint| {
+            let service = std::env::var("OTEL_SERVICE_NAME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "agentvfs".to_owned());
+            let exporter = opentelemetry_otlp::SpanExporter::builder()
+                .with_http()
+                .with_endpoint(format!("{}/v1/traces", endpoint.trim_end_matches('/')))
+                .build()
+                .ok()?; // exporter-build failure ⇒ run without trace export
+            let resource = opentelemetry_sdk::Resource::new([opentelemetry::KeyValue::new("service.name", service)]);
+            let p = opentelemetry_sdk::trace::TracerProvider::builder()
+                .with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
+                .with_resource(resource)
+                .build();
+            opentelemetry::global::set_tracer_provider(p.clone());
+            Some(p)
+        });
+    let otel_layer = provider.as_ref().map(|p| {
+        use opentelemetry::trace::TracerProvider as _;
+        tracing_opentelemetry::layer().with_tracer(p.tracer("agentvfs"))
+    });
+    tracing_subscriber::registry().with(filter).with(fmt).with(otel_layer).init();
+    provider
+}
+
+/// Resolves on Ctrl-C (`SIGINT`) or, on unix, `SIGTERM` — what a container runtime sends to stop.
+/// Used by `agentvfs serve` to drain in-flight `/execute` requests before the process exits.
+pub(crate) async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = term => {}
+    }
+    tracing::info!("agentvfs: shutdown signal received — draining in-flight requests");
 }
 
 fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {

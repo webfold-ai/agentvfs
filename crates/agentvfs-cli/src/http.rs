@@ -57,8 +57,9 @@ struct ExecuteResponse {
     redirected_to: Option<String>,
 }
 
-/// Bind `0.0.0.0:port` and serve until stopped. No TLS (run behind a TLS-terminating proxy in
-/// production); no graceful shutdown (kill-9 is the v1 stop). Min Node-free — pure Rust.
+/// Bind `0.0.0.0:port` and serve until a shutdown signal (Ctrl-C / `SIGTERM`), draining in-flight
+/// `/execute` requests first. No TLS (run behind a TLS-terminating proxy in production). Min — Node-free,
+/// pure Rust.
 pub async fn run(port: u16) -> Result<()> {
     let token = std::env::var("AGENTVFS_HTTP_TOKEN").ok().filter(|s| !s.is_empty());
     if token.is_none() {
@@ -69,8 +70,8 @@ pub async fn run(port: u16) -> Result<()> {
         .route("/execute", post(execute))
         .with_state(AppState { token });
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.with_context(|| format!("binding 0.0.0.0:{port}"))?;
-    tracing::info!(port, "agentvfs serve listening");
-    axum::serve(listener, app).await.context("serving")
+    tracing::info!(port, "agentvfs serve listening (Ctrl-C / SIGTERM to drain + stop)");
+    axum::serve(listener, app).with_graceful_shutdown(crate::shutdown_signal()).await.context("serving")
 }
 
 async fn execute(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<ExecuteRequest>) -> Result<Json<ExecuteResponse>, (StatusCode, String)> {
