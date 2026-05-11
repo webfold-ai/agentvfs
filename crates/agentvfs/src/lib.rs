@@ -24,6 +24,7 @@
 pub mod resources;
 pub mod shell;
 
+use anyhow::Context as _;
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
@@ -192,6 +193,13 @@ pub trait Resource: Send + Sync {
     /// Short, fixed id, e.g. `"s3"`, `"github"`, `"ram"` — used for command overrides + diagnostics.
     fn id(&self) -> &'static str;
     fn caps(&self) -> Caps;
+    /// Whether [`Workspace::snapshot`] should walk this mount into the archive. `true` for the
+    /// scratch backends (RAM, Disk — small, fully ours); `false` (the default) for the remote ones
+    /// (S3/lakehouse/mem/ferrousgate — tarring the whole lakehouse, or every memory fact, would be
+    /// either nonsensical or enormous; snapshot/restore the *workspace's own* state, not the world).
+    fn snapshotable(&self) -> bool {
+        false
+    }
 
     async fn stat(&self, path: &VPath, caller: &Caller) -> Result<Metadata>;
     async fn read(&self, path: &VPath, caller: &Caller) -> Result<Bytes>;
@@ -313,20 +321,111 @@ impl Workspace {
 
     // snapshot / restore — portable workspaces -----------------------------------------------------
 
-    /// Snapshot the whole tree to a tar writer (so an agent run can be moved/replayed).
-    /// TODO: walk every mount, stream into `tar::Builder`. (Stub — needs the `tar` dep.)
-    // `async` is kept deliberately — the real impl walks the mounts via `Resource::read` (async).
-    #[allow(clippy::unused_async)]
-    pub async fn snapshot<W: std::io::Write + Send>(&self, _into: W) -> Result<()> {
-        anyhow::bail!(
-            "snapshot not implemented yet — walk the mounts into a tar (TODO: add the `tar` dep)"
-        )
+    /// Write the workspace's *own* state — the contents of its [`snapshotable`](Resource::snapshotable)
+    /// mounts (RAM, Disk) — into a **tar** stream, so an agent run can be moved or replayed. Remote
+    /// mounts (S3/lakehouse/mem/ferrousgate) are skipped (tarring the whole lakehouse would be
+    /// nonsensical); pair with [`restore`](Self::restore) into a workspace with the same mount layout.
+    /// Tar entry names are the VFS paths without the leading `/` (e.g. `work/notes.md`); empty
+    /// directories aren't preserved (`restore`'s writes recreate the parents). Reads files via
+    /// [`Self::read`] and the tar bytes are buffered in memory per file — fine for the scratch sizes
+    /// these mounts hold; a streaming variant is a follow-up.
+    pub async fn snapshot<W: std::io::Write + Send>(&self, into: W) -> Result<SnapshotStats> {
+        let mut builder = tar::Builder::new(into);
+        let mut stats = SnapshotStats::default();
+        for mp in self.mountpoints() {
+            let snapshotable = self
+                .resolve(&mp)
+                .map(|(r, _)| r.snapshotable())
+                .unwrap_or(false);
+            if !snapshotable {
+                stats.mounts_skipped += 1;
+                continue;
+            }
+            let mut files: Vec<VPath> = Vec::new();
+            collect_files(self, &mp, &mut files).await?;
+            for path in files {
+                let data = self.read(&path).await?;
+                let name = path.as_str().trim_start_matches('/');
+                if name.is_empty() {
+                    continue; // the resource root itself isn't a file
+                }
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_mtime(0); // deterministic — the workspace's mtimes aren't meaningful
+                header.set_cksum();
+                builder.append_data(&mut header, name, &data[..])?;
+                stats.files += 1;
+                stats.bytes += data.len() as u64;
+            }
+        }
+        let mut w = builder.into_inner()?; // writes the trailing zero blocks
+        w.flush()?;
+        Ok(stats)
     }
-    /// Restore a tree from a tar reader into a fresh workspace. TODO.
-    #[allow(clippy::unused_async)] // ditto — the real impl `Resource::write`s each entry
-    pub async fn restore<R: std::io::Read + Send>(_from: R) -> Result<Self> {
-        anyhow::bail!("restore not implemented yet")
+
+    /// Restore a tar stream (from [`snapshot`](Self::snapshot)) into this workspace: each file entry
+    /// is written via [`Self::write`], so it lands in whatever mount owns its path — the workspace's
+    /// mounts must cover (and be writable on) those paths, else the write errors and that propagates.
+    /// Directory entries are skipped (the writes recreate parents). Returns what was restored.
+    pub async fn restore<R: std::io::Read + Send>(&self, from: R) -> Result<SnapshotStats> {
+        let mut archive = tar::Archive::new(from);
+        let mut stats = SnapshotStats::default();
+        let entries = archive.entries().context("reading tar archive")?;
+        for entry in entries {
+            let mut entry = entry.context("reading tar entry")?;
+            if entry.header().entry_type().is_dir() {
+                continue;
+            }
+            let rel = entry
+                .path()
+                .context("tar entry path")?
+                .to_string_lossy()
+                .into_owned();
+            if rel.is_empty() {
+                continue;
+            }
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut data).context("reading tar entry body")?;
+            let path = VPath::new(&format!("/{rel}"));
+            let n = data.len() as u64;
+            self.write(&path, Bytes::from(data)).await?;
+            stats.files += 1;
+            stats.bytes += n;
+        }
+        Ok(stats)
     }
+}
+
+/// Stats from [`Workspace::snapshot`] / [`Workspace::restore`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotStats {
+    /// Files written to (snapshot) or restored from (restore) the archive.
+    pub files: usize,
+    /// Total file bytes.
+    pub bytes: u64,
+    /// Mounts skipped because their `Resource` isn't [`Resource::snapshotable`] (snapshot only).
+    pub mounts_skipped: usize,
+}
+
+/// Recursively gather every *file* path under `dir` (a directory in `ws`) into `out`. Async
+/// recursion ⇒ a boxed future. Propagates a `list` error (a snapshotable mount that's misbehaving
+/// should fail the snapshot loudly rather than silently produce an incomplete archive).
+fn collect_files<'a>(
+    ws: &'a Workspace,
+    dir: &'a VPath,
+    out: &'a mut Vec<VPath>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+    Box::pin(async move {
+        for entry in ws.list(dir).await? {
+            let child = dir.join(&entry.name);
+            match entry.kind {
+                FileKind::Dir => collect_files(ws, &child, out).await?,
+                FileKind::File | FileKind::Special => out.push(child),
+            }
+        }
+        Ok(())
+    })
 }
 
 impl Default for Workspace {
@@ -375,5 +474,55 @@ mod tests {
             ws.read(&VPath::new("/work/hi.txt")).await.expect("read"),
             Bytes::from_static(b"hello")
         );
+    }
+
+    #[tokio::test]
+    async fn snapshot_restores_roundtrip() {
+        use crate::resources::RamResource;
+        let src = Workspace::new().mount("/", Arc::new(RamResource::new()));
+        src.write(&VPath::new("/a/b.txt"), Bytes::from_static(b"hello"))
+            .await
+            .expect("write");
+        src.write(&VPath::new("/a/c/d.txt"), Bytes::from_static(b"world"))
+            .await
+            .expect("write");
+
+        let mut tar_bytes: Vec<u8> = Vec::new();
+        let snap = src.snapshot(&mut tar_bytes).await.expect("snapshot");
+        assert_eq!(snap.files, 2);
+        assert_eq!(snap.bytes, 10);
+        assert_eq!(snap.mounts_skipped, 0); // RamResource is snapshotable
+        assert!(!tar_bytes.is_empty());
+
+        let dst = Workspace::new().mount("/", Arc::new(RamResource::new()));
+        let rest = dst.restore(&tar_bytes[..]).await.expect("restore");
+        assert_eq!(rest.files, 2);
+        assert_eq!(rest.bytes, 10);
+        assert_eq!(
+            dst.read(&VPath::new("/a/b.txt")).await.expect("read b"),
+            Bytes::from_static(b"hello")
+        );
+        assert_eq!(
+            dst.read(&VPath::new("/a/c/d.txt")).await.expect("read d"),
+            Bytes::from_static(b"world")
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_skips_non_snapshotable_mounts() {
+        use crate::resources::RamResource;
+        // A `ferrousgate` mount is *not* snapshotable; only RAM `/` is — so snapshotting an empty
+        // workspace with both yields 0 files and one skipped mount.
+        let ws = Workspace::new().mount("/", Arc::new(RamResource::new()));
+        #[cfg(feature = "ferrousgate")]
+        let ws = ws.mount(
+            "/tools",
+            Arc::new(crate::resources::FerrousgateResource::new("http://localhost:1").expect("fg")),
+        );
+        let mut buf: Vec<u8> = Vec::new();
+        let s = ws.snapshot(&mut buf).await.expect("snapshot");
+        assert_eq!(s.files, 0);
+        #[cfg(feature = "ferrousgate")]
+        assert_eq!(s.mounts_skipped, 1);
     }
 }

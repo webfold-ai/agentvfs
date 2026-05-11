@@ -64,6 +64,9 @@ impl Resource for RamResource {
     fn caps(&self) -> Caps {
         Caps::full()
     }
+    fn snapshotable(&self) -> bool {
+        true
+    }
 
     async fn stat(&self, path: &VPath, _c: &Caller) -> Result<Metadata> {
         let m = self.nodes.lock().await;
@@ -246,6 +249,9 @@ mod disk {
         }
         fn caps(&self) -> Caps {
             Caps::full()
+        }
+        fn snapshotable(&self) -> bool {
+            true
         }
 
         async fn stat(&self, p: &VPath, _c: &Caller) -> Result<Metadata> {

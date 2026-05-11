@@ -1,11 +1,11 @@
 //! `agentvfs` CLI — run bash-subset commands against a unified VFS, (FUSE) mount it, snapshot/restore.
 //!
 //! Subcommands: `run '<cmdline>'` (one-shot), `info` (mount table), `serve [--port 8770]` (expose
-//! `execute` over HTTP — the `agent-worker` `vfs_execute` sidecar), `mount`/`snapshot`/`restore`
-//! (TODO). Mounts via repeatable `--mount /path=spec` flags (`ram`, `disk:/host/root`,
-//! `s3:bucket[/prefix]`, `github:owner/repo[@ref]`, `lakehouse:<spice-url>`, `ferrousgate:<gate-url>`,
-//! `mem:<mem-server-url>` — per the build's features); the workspace-config TOML, FUSE mount, and
-//! snapshot/restore are TODO.
+//! `execute` over HTTP — the `agent-worker` `vfs_execute` sidecar), `snapshot <tar>` / `restore <tar>`
+//! (the snapshotable mounts ↔ a tar archive), `mount` (FUSE — TODO). Mounts via repeatable
+//! `--mount /path=spec` flags (`ram`, `disk:/host/root`, `s3:bucket[/prefix]`, `github:owner/repo[@ref]`,
+//! `lakehouse:<spice-url>`, `ferrousgate:<gate-url>`, `mem:<mem-server-url>` — per the build's features);
+//! the workspace-config TOML and the FUSE mount are still TODO.
 //!
 //! Logs → stderr (stdout stays clean for command output); level via `RUST_LOG` (default
 //! `info,agentvfs=debug`). If `OTEL_EXPORTER_OTLP_ENDPOINT` is set, spans also export there
@@ -53,9 +53,9 @@ enum Cmd {
     },
     /// (TODO) Expose the workspace as a real FUSE filesystem at PATH (needs the `fuse` feature).
     Mount { path: String },
-    /// (TODO) Snapshot the workspace tree to a tar at PATH.
+    /// Snapshot the workspace's snapshotable mounts (RAM/Disk — the remote ones are skipped) to a tar at PATH.
     Snapshot { path: String },
-    /// (TODO) Restore a workspace tree from a tar at PATH.
+    /// Restore a tar (from `snapshot`) into the workspace — each file goes to whatever mount owns its path.
     Restore { path: String },
 }
 
@@ -95,8 +95,16 @@ async fn main() -> Result<()> {
         }
         Cmd::Serve { port } => http::run(port).await?,
         Cmd::Mount { path } => anyhow::bail!("`agentvfs mount {path}` not implemented yet — rebuild with `--features fuse` once the FUSE bridge (the `fuser` crate) is wired"),
-        Cmd::Snapshot { path } => anyhow::bail!("`agentvfs snapshot {path}` not implemented yet — see Workspace::snapshot (TODO: the `tar` dep)"),
-        Cmd::Restore { path } => anyhow::bail!("`agentvfs restore {path}` not implemented yet — see Workspace::restore"),
+        Cmd::Snapshot { path } => {
+            let f = std::io::BufWriter::new(std::fs::File::create(&path).with_context(|| format!("creating {path}"))?);
+            let stats = ws.snapshot(f).await.with_context(|| format!("snapshotting to {path}"))?;
+            tracing::info!(path = %path, files = stats.files, bytes = stats.bytes, mounts_skipped = stats.mounts_skipped, "snapshot written");
+        }
+        Cmd::Restore { path } => {
+            let f = std::io::BufReader::new(std::fs::File::open(&path).with_context(|| format!("opening {path}"))?);
+            let stats = ws.restore(f).await.with_context(|| format!("restoring from {path}"))?;
+            tracing::info!(path = %path, files = stats.files, bytes = stats.bytes, "restored");
+        }
     }
     if let Some(p) = otel {
         let _ = p.shutdown(); // flush pending spans

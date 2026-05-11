@@ -17,6 +17,7 @@ tracing = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 glob = { workspace = true }
+tar = { workspace = true }
 # feature-gated backends + surfaces:
 reqwest = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
