@@ -674,16 +674,15 @@ mod lakehouse {
             Ok(Self { http, spice_url: spice_url.into() })
         }
 
-        async fn sql(&self, query: &str) -> Result<serde_json::Value> {
+        async fn sql(&self, query: &str, caller: &Caller) -> Result<serde_json::Value> {
             let url = format!("{}/v1/sql", self.spice_url.trim_end_matches('/'));
-            let resp = self
-                .http
-                .post(&url)
-                .header("Content-Type", "text/plain")
-                .body(query.to_owned())
-                .send()
-                .await
-                .with_context(|| format!("POST {url}"))?;
+            let mut req = self.http.post(&url).header("Content-Type", "text/plain").body(query.to_owned());
+            // Per-Caller authn: forward the user's bearer when Spice is fronted by ferrousgate
+            // (confused-deputy stop — without this, tenant tables would be readable as the worker).
+            if let Some(t) = caller.token.as_deref().filter(|t| !t.is_empty()) {
+                req = req.bearer_auth(t);
+            }
+            let resp = req.send().await.with_context(|| format!("POST {url}"))?;
             let status = resp.status();
             if !status.is_success() {
                 let body = resp.text().await.unwrap_or_default();
@@ -720,12 +719,12 @@ mod lakehouse {
             Caps::read_only()
         }
 
-        async fn stat(&self, p: &VPath, _c: &Caller) -> Result<Metadata> {
+        async fn stat(&self, p: &VPath, c: &Caller) -> Result<Metadata> {
             match *parts(p).as_slice() {
                 [] => Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }),
                 [ns] => {
                     let q = format!("SELECT 1 FROM information_schema.schemata WHERE schema_name = '{}' LIMIT 1", sql_escape(ns));
-                    if rows(&self.sql(&q).await?).is_empty() {
+                    if rows(&self.sql(&q, c).await?).is_empty() {
                         anyhow::bail!("{}: no such namespace in the lakehouse", p.as_str());
                     }
                     Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None })
@@ -735,23 +734,23 @@ mod lakehouse {
             }
         }
 
-        async fn list(&self, p: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
+        async fn list(&self, p: &VPath, c: &Caller) -> Result<Vec<DirEntry>> {
             match *parts(p).as_slice() {
                 [] => {
                     let q = "SELECT DISTINCT table_schema AS name FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog')";
-                    let v = self.sql(q).await?;
+                    let v = self.sql(q, c).await?;
                     Ok(rows(&v).into_iter().filter_map(|r| r.get("name").and_then(serde_json::Value::as_str).map(|s| DirEntry { name: s.to_owned(), kind: FileKind::Dir, size: None })).collect())
                 }
                 [ns] => {
                     let q = format!("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = '{}'", sql_escape(ns));
-                    let v = self.sql(&q).await?;
+                    let v = self.sql(&q, c).await?;
                     Ok(rows(&v).into_iter().filter_map(|r| r.get("name").and_then(serde_json::Value::as_str).map(|s| DirEntry { name: s.to_owned(), kind: FileKind::File, size: None })).collect())
                 }
                 _ => anyhow::bail!("{}: not a directory (expected / or /<namespace>)", p.as_str()),
             }
         }
 
-        async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
+        async fn read(&self, p: &VPath, c: &Caller) -> Result<Bytes> {
             let ps = parts(p);
             let [&ns, &table] = ps.as_slice() else {
                 anyhow::bail!("{}: not a regular file (expected /<namespace>/<table>)", p.as_str());
@@ -759,7 +758,7 @@ mod lakehouse {
             // Treat any extension as cosmetic — `arxiv`, `arxiv.parquet`, `arxiv.json` all SELECT * the same.
             let table_stem = table.rsplit_once('.').map_or(table, |(stem, _)| stem);
             let q = format!("SELECT * FROM \"{}\".\"{}\"", ns.replace('"', "\"\""), table_stem.replace('"', "\"\""));
-            let v = self.sql(&q).await?;
+            let v = self.sql(&q, c).await?;
             let mut out = String::new();
             for row in rows(&v) {
                 let line = serde_json::to_string(&row).unwrap_or_default();
