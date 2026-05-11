@@ -38,7 +38,7 @@ clap = { version = "4", features = ["derive", "env"] }
 # feature-gated backends (kept out of the default build):
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # S3-compatible object store (RustFS / R2 / Wasabi / SeaweedFS / AWS) — for the `s3` feature.
-object_store = { version = "0.11" }
+object_store = { version = "0.11", features = ["aws"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

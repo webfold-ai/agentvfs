@@ -752,11 +752,11 @@ mod lakehouse {
 
         async fn read(&self, p: &VPath, c: &Caller) -> Result<Bytes> {
             let ps = parts(p);
-            let [&ns, &table] = ps.as_slice() else {
+            let [ns, table] = ps.as_slice() else {
                 anyhow::bail!("{}: not a regular file (expected /<namespace>/<table>)", p.as_str());
             };
             // Treat any extension as cosmetic — `arxiv`, `arxiv.parquet`, `arxiv.json` all SELECT * the same.
-            let table_stem = table.rsplit_once('.').map_or(table, |(stem, _)| stem);
+            let table_stem = table.rsplit_once('.').map_or(*table, |(stem, _)| stem);
             let q = format!("SELECT * FROM \"{}\".\"{}\"", ns.replace('"', "\"\""), table_stem.replace('"', "\"\""));
             let v = self.sql(&q, c).await?;
             let mut out = String::new();
