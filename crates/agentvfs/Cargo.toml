@@ -20,11 +20,12 @@ glob = { workspace = true }
 # feature-gated backends + surfaces:
 reqwest = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
+object_store = { workspace = true, optional = true }
 
 [features]
 default = ["disk"]
 disk = []                       # the local-dir Resource (real)
-s3 = ["dep:reqwest"]            # S3-compatible Resource (RustFS/R2/Wasabi/SeaweedFS) — stub
+s3 = ["dep:object_store"]                # S3-compatible Resource (RustFS/R2/Wasabi/SeaweedFS/AWS) — real
 github = ["dep:reqwest"]        # mount a repo's tree as files — stub
 lakehouse = ["dep:reqwest"]     # mount the Iceberg lakehouse via Spice (cat .parquet => SQL) — stub
 mem = ["dep:reqwest"]           # mount the `mem` memory layer — stub

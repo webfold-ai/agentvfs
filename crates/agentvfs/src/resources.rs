@@ -304,10 +304,168 @@ macro_rules! stub_resource {
     };
 }
 
-// S3-compatible (RustFS / R2 / Wasabi / SeaweedFS). list/read/write/mkdir(prefix)/remove; no in-place rename.
-// TODO: `aws-sdk-s3` or the `object_store` crate; creds from the mount config or env.
-stub_resource!("s3", S3Resource, "s3", Caps::full(), "S3-compatible (RustFS/R2/Wasabi/SeaweedFS)",
-    fields { endpoint: String, bucket: String, key_prefix: String });
+// S3-compatible (RustFS / R2 / Wasabi / SeaweedFS / AWS). Real, behind the `s3` feature — built on
+// `object_store`'s `AmazonS3`. `mkdir` is a no-op (S3 has no real directories — the prefix springs
+// into existence on the first `put` under it); multi-object ("directory") rename is a TODO (only
+// single-object rename works — that's still useful for `mv /s3/a.txt /s3/b.txt`).
+#[cfg(feature = "s3")]
+pub use s3::S3Resource;
+
+#[cfg(feature = "s3")]
+mod s3 {
+    use super::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
+    use anyhow::Context;
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use futures::StreamExt;
+    use object_store::{aws::{AmazonS3, AmazonS3Builder}, path::Path as OsPath, ObjectStore, PutPayload};
+
+    /// An S3-compatible object store mounted as a subtree. Auth/endpoint via env (`AWS_ACCESS_KEY_ID`,
+    /// `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ENDPOINT_URL` / `AWS_ENDPOINT`, `AWS_ALLOW_HTTP`),
+    /// optionally overridden by [`with_endpoint`]; paths under `key_prefix` are the resource's tree.
+    pub struct S3Resource {
+        store: AmazonS3,
+        bucket: String,
+        key_prefix: String,
+    }
+
+    impl S3Resource {
+        /// Build from `bucket` + an optional `key_prefix`; creds/endpoint/region come from env.
+        pub fn new(bucket: impl Into<String>, key_prefix: impl Into<String>) -> Result<Self> {
+            let bucket = bucket.into();
+            let key_prefix = key_prefix.into().trim_matches('/').to_owned();
+            let mut b = AmazonS3Builder::from_env().with_bucket_name(&bucket);
+            if let Ok(endpoint) = std::env::var("AWS_ENDPOINT_URL").or_else(|_| std::env::var("AWS_ENDPOINT")) {
+                let allow_http = endpoint.starts_with("http://") || std::env::var("AWS_ALLOW_HTTP").is_ok();
+                b = b.with_endpoint(endpoint).with_allow_http(allow_http);
+            }
+            let store = b.build().with_context(|| format!("building S3 client for bucket {bucket}"))?;
+            Ok(Self { store, bucket, key_prefix })
+        }
+        /// Build with an explicit `endpoint` (overrides env) + `bucket` + optional `key_prefix`.
+        pub fn with_endpoint(endpoint: impl Into<String>, bucket: impl Into<String>, key_prefix: impl Into<String>) -> Result<Self> {
+            let endpoint = endpoint.into();
+            let bucket = bucket.into();
+            let key_prefix = key_prefix.into().trim_matches('/').to_owned();
+            let allow_http = endpoint.starts_with("http://");
+            let store = AmazonS3Builder::from_env()
+                .with_bucket_name(&bucket)
+                .with_endpoint(&endpoint)
+                .with_allow_http(allow_http)
+                .build()
+                .with_context(|| format!("building S3 client for {endpoint}/{bucket}"))?;
+            Ok(Self { store, bucket, key_prefix })
+        }
+
+        fn loc(&self, p: &VPath) -> OsPath {
+            let rel = p.as_str().trim_start_matches('/');
+            let full = if self.key_prefix.is_empty() {
+                rel.to_owned()
+            } else if rel.is_empty() {
+                self.key_prefix.clone()
+            } else {
+                format!("{}/{}", self.key_prefix, rel)
+            };
+            OsPath::from(full)
+        }
+
+        fn last_segment(p: &OsPath) -> String {
+            p.parts().last().map(|s| s.as_ref().to_owned()).unwrap_or_default()
+        }
+    }
+
+    #[async_trait]
+    impl Resource for S3Resource {
+        fn id(&self) -> &str {
+            "s3"
+        }
+        fn caps(&self) -> Caps {
+            Caps::full()
+        }
+
+        async fn stat(&self, p: &VPath, _c: &Caller) -> Result<Metadata> {
+            let loc = self.loc(p);
+            match self.store.head(&loc).await {
+                Ok(meta) => Ok(Metadata {
+                    path: p.clone(),
+                    kind: FileKind::File,
+                    size: Some(meta.size as u64),
+                    modified: Some(meta.last_modified.to_rfc3339()),
+                    content_type: None,
+                }),
+                Err(object_store::Error::NotFound { .. }) => {
+                    // Maybe it's a "directory" prefix — list with delimiter; if anything matches, treat as a dir.
+                    let r = self.store.list_with_delimiter(Some(&loc)).await.with_context(|| format!("S3 list {} (probing as dir)", p.as_str()))?;
+                    if r.objects.is_empty() && r.common_prefixes.is_empty() {
+                        anyhow::bail!("{}: no such file or directory in s3://{}", p.as_str(), self.bucket);
+                    }
+                    Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None })
+                }
+                Err(e) => Err(anyhow::Error::from(e)).with_context(|| format!("S3 head {}", p.as_str())),
+            }
+        }
+
+        async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
+            let loc = self.loc(p);
+            let got = self.store.get(&loc).await.with_context(|| format!("S3 get {}", p.as_str()))?;
+            got.bytes().await.with_context(|| format!("S3 read body {}", p.as_str()))
+        }
+
+        async fn list(&self, p: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
+            let prefix = self.loc(p);
+            let r = self.store.list_with_delimiter(Some(&prefix)).await.with_context(|| format!("S3 list {}", p.as_str()))?;
+            let mut out: Vec<DirEntry> = Vec::with_capacity(r.common_prefixes.len() + r.objects.len());
+            for cp in r.common_prefixes {
+                out.push(DirEntry { name: Self::last_segment(&cp), kind: FileKind::Dir, size: None });
+            }
+            for obj in r.objects {
+                out.push(DirEntry { name: Self::last_segment(&obj.location), kind: FileKind::File, size: Some(obj.size as u64) });
+            }
+            Ok(out)
+        }
+
+        async fn write(&self, p: &VPath, data: Bytes, _c: &Caller) -> Result<()> {
+            let loc = self.loc(p);
+            self.store.put(&loc, PutPayload::from(data)).await.with_context(|| format!("S3 put {}", p.as_str()))?;
+            Ok(())
+        }
+
+        async fn mkdir(&self, _p: &VPath, _c: &Caller) -> Result<()> {
+            // S3 has no real directories — a prefix springs into existence the first time you put an
+            // object under it. Returning Ok matches the bash idiom (`mkdir -p`); the dir-as-stat probe
+            // in `stat()` covers the read side.
+            Ok(())
+        }
+
+        async fn remove(&self, p: &VPath, recursive: bool, _c: &Caller) -> Result<()> {
+            let loc = self.loc(p);
+            if recursive {
+                // List everything under the prefix, delete each; also try to delete the exact key in
+                // case it was a "directory marker" object. (NotFound on the exact key is fine.)
+                let mut stream = self.store.list(Some(&loc));
+                while let Some(item) = stream.next().await {
+                    let meta = item.with_context(|| format!("S3 list during recursive remove {}", p.as_str()))?;
+                    self.store.delete(&meta.location).await.with_context(|| format!("S3 delete {}", meta.location))?;
+                }
+                let _ = self.store.delete(&loc).await;
+                Ok(())
+            } else {
+                self.store.delete(&loc).await.with_context(|| format!("S3 delete {}", p.as_str()))?;
+                Ok(())
+            }
+        }
+
+        async fn rename(&self, from: &VPath, to: &VPath, _c: &Caller) -> Result<()> {
+            // Single-object copy+delete. Multi-object (directory) rename is a TODO — would need to
+            // list under `from`, compute the relative key per object, copy + delete each.
+            let f = self.loc(from);
+            let t = self.loc(to);
+            self.store.copy(&f, &t).await.with_context(|| format!("S3 copy {} -> {}", from.as_str(), to.as_str()))?;
+            self.store.delete(&f).await.with_context(|| format!("S3 delete after copy {}", from.as_str()))?;
+            Ok(())
+        }
+    }
+}
 
 // GitHub: mount a repo's tree as files — read-only. `cat /github/owner/repo/README.md`.
 // TODO: GitHub REST `git/trees` + `contents`; token via env (reuse extract4llm/github-extract).

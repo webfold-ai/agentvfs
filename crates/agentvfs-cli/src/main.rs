@@ -80,11 +80,42 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
         None if spec == "ram" => Ok(Arc::new(RamResource::new())),
         #[cfg(feature = "disk")]
         Some(("disk", root)) => Ok(Arc::new(agentvfs::resources::DiskResource::new(root))),
-        // s3:/github:/lakehouse:/mem:/tools: — TODO, each behind its cargo feature
+        #[cfg(feature = "s3")]
+        Some(("s3", config)) => Ok(Arc::new(parse_s3(config).with_context(|| format!("building s3 resource from `{spec}`"))?)),
+        // github:/lakehouse:/mem:/tools: — TODO, each behind its cargo feature
         _ => anyhow::bail!(
             "unknown mount spec `{spec}` — supported in this build: `ram`{}. The remote resources \
-             (s3/github/lakehouse/mem/tools) are TODO and feature-gated; see the README.",
-            if cfg!(feature = "disk") { ", `disk:/host/root`" } else { "" }
+             (github/lakehouse/mem/tools) are TODO and feature-gated; see the README.",
+            {
+                let mut hint = String::new();
+                if cfg!(feature = "disk") { hint.push_str(", `disk:/host/root`"); }
+                if cfg!(feature = "s3") { hint.push_str(", `s3:<bucket>[/<prefix>]` or `s3:http(s)://<endpoint>/<bucket>[/<prefix>]`"); }
+                hint
+            }
         ),
+    }
+}
+
+/// Parse the `s3:` spec. Two forms:
+/// - `<bucket>[/<prefix>]` — endpoint/region/creds from env (`AWS_*`)
+/// - `http(s)://<host>[:port]/<bucket>[/<prefix>]` — explicit endpoint, creds from env
+#[cfg(feature = "s3")]
+fn parse_s3(spec: &str) -> Result<agentvfs::resources::S3Resource> {
+    use agentvfs::resources::S3Resource;
+    if let Some(rest) = spec.strip_prefix("http://").or_else(|| spec.strip_prefix("https://")) {
+        let proto = if spec.starts_with("https://") { "https://" } else { "http://" };
+        let (host_port, after_host) = rest.split_once('/').unwrap_or((rest, ""));
+        let endpoint = format!("{proto}{host_port}");
+        let (bucket, prefix) = after_host.split_once('/').unwrap_or((after_host, ""));
+        if bucket.is_empty() {
+            anyhow::bail!("s3 spec: missing bucket — expected `s3:http(s)://endpoint/bucket[/prefix]`, got `{spec}`");
+        }
+        S3Resource::with_endpoint(endpoint, bucket, prefix)
+    } else {
+        let (bucket, prefix) = spec.split_once('/').unwrap_or((spec, ""));
+        if bucket.is_empty() {
+            anyhow::bail!("s3 spec: missing bucket — expected `s3:<bucket>[/<prefix>]` or `s3:http(s)://endpoint/bucket[/prefix]`, got `{spec}`");
+        }
+        S3Resource::new(bucket, prefix)
     }
 }

@@ -13,7 +13,7 @@ name = "agentvfs"
 path = "src/main.rs"
 
 [dependencies]
-agentvfs = { workspace = true, features = ["disk", "config"] }
+agentvfs = { workspace = true, features = ["disk", "config", "s3"] }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }

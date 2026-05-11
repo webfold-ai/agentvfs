@@ -8,7 +8,7 @@
 
 | Crate | What | Status |
 | --- | --- | --- |
-| `agentvfs` | the library: `Workspace` (mount table + longest-prefix path resolution + `execute(cmdline)`), the `Resource` trait (a backend that presents as a subtree), the `Command`/registry layer (bash-subset builtins + user commands + per-`(resource, ext)` overrides), a tiny pipeline interpreter (`cmd \| cmd > /path` + globs + basic quoting), the dispatcher, snapshot/restore. Resources: **RAM + Disk are real**; `S3`/`GitHub`/`Lakehouse`/`Mem`/`Ferrousgate` are feature-gated stubs with the right `id()`/`caps()`/method shapes. `fuse` + `mcp` features stubbed. | skeleton — VFS + RAM + Disk + the shell + the override registry are real (with tests); the remote resources, snapshot/restore, FUSE, MCP are TODO |
+| `agentvfs` | the library: `Workspace` (mount table + longest-prefix path resolution + `execute(cmdline)`), the `Resource` trait (a backend that presents as a subtree), the `Command`/registry layer (bash-subset builtins + user commands + per-`(resource, ext)` overrides), a tiny pipeline interpreter (`cmd \| cmd > /path` + globs + basic quoting), the dispatcher, snapshot/restore. Resources: **RAM + Disk + S3 are real**; `GitHub`/`Lakehouse`/`Mem`/`Ferrousgate` are feature-gated stubs with the right `id()`/`caps()`/method shapes. `fuse` + `mcp` features stubbed. | skeleton — VFS + RAM + Disk + **S3** + the shell + the override registry are real (with tests); the remaining remote resources, snapshot/restore, FUSE, MCP are TODO |
 | `agentvfs-cli` | `agentvfs run '<cmdline>' [--mount /p=ram --mount /repo=disk:/host/dir]`, `info`, `mount` (FUSE — stub), `snapshot`/`restore` (stub) | `run` + `info` work; the rest are TODO |
 
 ## Quick start
@@ -26,7 +26,7 @@ agentvfs --mount /repo=disk:/home/ctown/projects/twn-group run 'ls /repo/agentvf
 #   let ws = Workspace::new().caller(caller)
 #       .mount("/work",  Arc::new(RamResource::new()))
 #       .mount("/repo",  Arc::new(DiskResource::new("/abs/path")))
-#       /* once wired: */ // .mount("/s3", Arc::new(S3Resource::new(endpoint, bucket, "")))
+#       .mount("/s3",  Arc::new(S3Resource::new("my-bucket", "raw")?))    // creds/endpoint from env
 #       /*            */ // .mount("/lake", Arc::new(LakehouseResource::new(spice_url)))
 #   ;
 #   ws.execute("grep alert /s3/logs/*.json | wc -l").await?;
@@ -43,7 +43,7 @@ cargo clippy --workspace --all-targets
 | --- | --- | --- | --- |
 | `RamResource` | (always) | an in-memory tree — the per-agent-run **scratch** space, and the test fixture | **real** |
 | `DiskResource` | `disk` (default) | a real local directory, sandboxed to its root | **real** |
-| `S3Resource` | `s3` | S3-compatible storage — **RustFS** / R2 / Wasabi / **SeaweedFS** (`lakehouse-deploy`'s object store) | stub — TODO: `aws-sdk-s3` / `object_store`; creds from the mount config or env |
+| `S3Resource` | `s3` | S3-compatible storage — **RustFS** / R2 / Wasabi / **SeaweedFS** / AWS (`lakehouse-deploy`'s object store). Mount: `s3:<bucket>[/<prefix>]` (endpoint/creds from env — `AWS_ENDPOINT_URL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ALLOW_HTTP`) or `s3:http(s)://<host>/<bucket>[/<prefix>]` (endpoint explicit). | **real** (built on `object_store`'s `AmazonS3`; `mkdir` is a no-op — S3 has no real dirs; multi-object/"directory" rename is TODO — single-object rename works) |
 | `GitHubResource` | `github` | a GitHub repo's tree as files (`cat /github/owner/repo/README.md`) — read-only | stub — TODO: GitHub REST `git/trees` + `contents` (reuse `extract4llm/github-extract`) |
 | `LakehouseResource` | `lakehouse` | the **Iceberg lakehouse** via **Spice** — `/lake/<namespace>/<table>`; `cat /lake/research/arxiv_cs_cl.parquet \| jq .title` ⇒ a `SELECT … FROM` against Spice's `/v1/sql` under the hood | stub — TODO: hit the Spice HTTP endpoint; forward the `Caller` to ferrousgate for tenant tables |
 | `MemResource` | `mem` | the **`mem`** memory layer as files — `/mem/<scope>/facts`, `/mem/<scope>/episodes/<id>.json` | stub — TODO: hit `mem-server`; Caller-scoped via ferrousgate |
