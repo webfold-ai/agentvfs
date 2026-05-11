@@ -82,14 +82,17 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
         Some(("disk", root)) => Ok(Arc::new(agentvfs::resources::DiskResource::new(root))),
         #[cfg(feature = "s3")]
         Some(("s3", config)) => Ok(Arc::new(parse_s3(config).with_context(|| format!("building s3 resource from `{spec}`"))?)),
-        // github:/lakehouse:/mem:/tools: — TODO, each behind its cargo feature
+        #[cfg(feature = "github")]
+        Some(("github", config)) => Ok(Arc::new(parse_github(config).with_context(|| format!("building github resource from `{spec}`"))?)),
+        // lakehouse:/mem:/tools: — TODO, each behind its cargo feature
         _ => anyhow::bail!(
-            "unknown mount spec `{spec}` — supported in this build: `ram`{}. The remote resources \
-             (github/lakehouse/mem/tools) are TODO and feature-gated; see the README.",
+            "unknown mount spec `{spec}` — supported in this build: `ram`{}. The remaining remote \
+             resources (lakehouse/mem/tools) are TODO and feature-gated; see the README.",
             {
                 let mut hint = String::new();
                 if cfg!(feature = "disk") { hint.push_str(", `disk:/host/root`"); }
                 if cfg!(feature = "s3") { hint.push_str(", `s3:<bucket>[/<prefix>]` or `s3:http(s)://<endpoint>/<bucket>[/<prefix>]`"); }
+                if cfg!(feature = "github") { hint.push_str(", `github:<owner>/<repo>[@<ref>]`"); }
                 hint
             }
         ),
@@ -118,4 +121,19 @@ fn parse_s3(spec: &str) -> Result<agentvfs::resources::S3Resource> {
         }
         S3Resource::new(bucket, prefix)
     }
+}
+
+/// Parse the `github:` spec. Form: `<owner>/<repo>[@<ref>]` — e.g. `github:rust-lang/rust` or
+/// `github:rust-lang/rust@main`. Token from `$GITHUB_TOKEN`; empty ref ⇒ the repo's default branch.
+#[cfg(feature = "github")]
+fn parse_github(spec: &str) -> Result<agentvfs::resources::GitHubResource> {
+    use agentvfs::resources::GitHubResource;
+    let (name, git_ref) = spec.split_once('@').unwrap_or((spec, ""));
+    let (owner, repo) = name
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("github spec: expected `github:<owner>/<repo>[@<ref>]`, got `{spec}`"))?;
+    if owner.is_empty() || repo.is_empty() {
+        anyhow::bail!("github spec: empty owner or repo in `{spec}`");
+    }
+    GitHubResource::new(owner, repo, git_ref)
 }

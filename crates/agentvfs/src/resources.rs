@@ -467,10 +467,176 @@ mod s3 {
     }
 }
 
-// GitHub: mount a repo's tree as files — read-only. `cat /github/owner/repo/README.md`.
-// TODO: GitHub REST `git/trees` + `contents`; token via env (reuse extract4llm/github-extract).
-stub_resource!("github", GitHubResource, "github", Caps::read_only(), "GitHub repo tree",
-    fields { owner: String, repo: String, git_ref: String });
+// GitHub: mount a repo's tree as files — read-only. `cat /github/owner/repo/README.md`. Real,
+// behind the `github` feature — built on the GitHub REST `/repos/{owner}/{repo}/contents/{path}`
+// endpoint (auto-handles file vs directory; `download_url` for raw bytes). Token via `GITHUB_TOKEN`
+// in env (5000 req/hr vs 60 unauthenticated).
+#[cfg(feature = "github")]
+pub use github::GitHubResource;
+
+#[cfg(feature = "github")]
+mod github {
+    use super::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
+    use anyhow::Context;
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use serde::Deserialize;
+
+    const USER_AGENT: &str = "agentvfs/0.1 (+https://tasmanian.cloud)";
+
+    /// Mount a GitHub repo's tree as files (read-only). `git_ref` may be empty (the repo's default
+    /// branch), or a branch / tag / commit SHA.
+    pub struct GitHubResource {
+        http: reqwest::Client,
+        owner: String,
+        repo: String,
+        git_ref: String,
+        token: Option<String>,
+    }
+
+    impl GitHubResource {
+        pub fn new(owner: impl Into<String>, repo: impl Into<String>, git_ref: impl Into<String>) -> Result<Self> {
+            let http = reqwest::Client::builder().user_agent(USER_AGENT).build().context("building reqwest client for github")?;
+            Ok(Self {
+                http,
+                owner: owner.into(),
+                repo: repo.into(),
+                git_ref: git_ref.into(),
+                token: std::env::var("GITHUB_TOKEN").ok().filter(|s| !s.is_empty()),
+            })
+        }
+
+        fn contents_url(&self, p: &VPath) -> String {
+            let rel = p.as_str().trim_start_matches('/');
+            let path = encode_path(rel);
+            let base = if path.is_empty() {
+                format!("https://api.github.com/repos/{}/{}/contents", self.owner, self.repo)
+            } else {
+                format!("https://api.github.com/repos/{}/{}/contents/{path}", self.owner, self.repo)
+            };
+            if self.git_ref.is_empty() {
+                base
+            } else {
+                format!("{base}?ref={}", urlencode(&self.git_ref))
+            }
+        }
+
+        async fn fetch(&self, p: &VPath) -> Result<ContentsResp> {
+            let url = self.contents_url(p);
+            let mut req = self.http.get(&url).header("Accept", "application/vnd.github+json");
+            if let Some(t) = &self.token {
+                req = req.bearer_auth(t);
+            }
+            let resp = req.send().await.with_context(|| format!("GET {url}"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                anyhow::bail!("GitHub {status} on {}: {}", p.as_str(), body.trim());
+            }
+            resp.json::<ContentsResp>().await.with_context(|| format!("parsing JSON from {url}"))
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ContentsResp {
+        // Order matters for `#[serde(untagged)]` — try the array (directory listing) first; falls
+        // through to `Single` (file metadata) when the response is an object.
+        Many(Vec<Entry>),
+        Single(Entry),
+    }
+
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(default)]
+        name: String,
+        #[serde(rename = "type", default)]
+        entry_type: String, // "file" | "dir" | "symlink" | "submodule"
+        #[serde(default)]
+        size: u64,
+        #[serde(default)]
+        download_url: Option<String>,
+    }
+
+    fn kind_from(t: &str) -> FileKind {
+        match t {
+            "dir" => FileKind::Dir,
+            "file" | "symlink" => FileKind::File,
+            _ => FileKind::Special,
+        }
+    }
+
+    #[async_trait]
+    impl Resource for GitHubResource {
+        fn id(&self) -> &str {
+            "github"
+        }
+        fn caps(&self) -> Caps {
+            Caps::read_only()
+        }
+
+        async fn stat(&self, p: &VPath, _c: &Caller) -> Result<Metadata> {
+            match self.fetch(p).await? {
+                ContentsResp::Many(_) => Ok(Metadata { path: p.clone(), kind: FileKind::Dir, size: None, modified: None, content_type: None }),
+                ContentsResp::Single(e) => Ok(Metadata { path: p.clone(), kind: kind_from(&e.entry_type), size: Some(e.size), modified: None, content_type: None }),
+            }
+        }
+
+        async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
+            match self.fetch(p).await? {
+                ContentsResp::Many(_) => anyhow::bail!("{}: is a directory", p.as_str()),
+                ContentsResp::Single(e) => {
+                    if e.entry_type != "file" && e.entry_type != "symlink" {
+                        anyhow::bail!("{}: not a regular file (type={})", p.as_str(), e.entry_type);
+                    }
+                    // Prefer the `download_url` (raw.githubusercontent.com) — works for any size,
+                    // binary or text. (For files >1 MB the `contents` field is omitted anyway.)
+                    let Some(url) = e.download_url else { return Ok(Bytes::new()); };
+                    let resp = self.http.get(&url).send().await.with_context(|| format!("downloading {url}"))?.error_for_status().with_context(|| format!("downloading {url}"))?;
+                    Ok(resp.bytes().await.with_context(|| format!("reading body from {url}"))?)
+                }
+            }
+        }
+
+        async fn list(&self, p: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
+            match self.fetch(p).await? {
+                ContentsResp::Single(_) => anyhow::bail!("{}: not a directory", p.as_str()),
+                ContentsResp::Many(entries) => Ok(entries.into_iter().map(|e| DirEntry { name: e.name, kind: kind_from(&e.entry_type), size: Some(e.size) }).collect()),
+            }
+        }
+
+        async fn write(&self, p: &VPath, _data: Bytes, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: GitHub mount is read-only — push to GitHub via git, not via the VFS", p.as_str())
+        }
+        async fn mkdir(&self, p: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: GitHub mount is read-only", p.as_str())
+        }
+        async fn remove(&self, p: &VPath, _recursive: bool, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: GitHub mount is read-only", p.as_str())
+        }
+        async fn rename(&self, from: &VPath, _to: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("{}: GitHub mount is read-only", from.as_str())
+        }
+    }
+
+    /// URL-encode each path segment, then rejoin with `/` — keeps the slash structure but escapes
+    /// segment contents (spaces / `#` / `?` / weird chars).
+    fn encode_path(rel: &str) -> String {
+        rel.split('/').map(urlencode).collect::<Vec<_>>().join("/")
+    }
+
+    /// Minimal percent-encoding for path/query values (mirrors `ckan-harvest`'s / `arcgis-extract`'s).
+    fn urlencode(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for b in s.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+        out
+    }
+}
 
 // Lakehouse: mount the Iceberg lakehouse via Spice. `/lake/<namespace>/<table>` — listing = catalog,
 // `cat <table>.parquet` (or `… | jq …`) ⇒ a `SELECT * FROM <ns>.<table>` against Spice's `/v1/sql`.
