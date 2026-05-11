@@ -9,7 +9,7 @@
 | Crate | What | Status |
 | --- | --- | --- |
 | `agentvfs` | the library: `Workspace` (mount table + longest-prefix path resolution + `execute(cmdline)`), the `Resource` trait (a backend that presents as a subtree), the `Command`/registry layer (bash-subset builtins + user commands + per-`(resource, ext)` overrides), a tiny pipeline interpreter (`cmd \| cmd > /path` + globs + basic quoting), the dispatcher, snapshot/restore. Resources: **RAM + Disk + S3 + GitHub + Lakehouse + Ferrousgate are real**; only `Mem` remains a feature-gated stub with the right `id()`/`caps()`/method shapes. `fuse` + `mcp` features stubbed. | skeleton — VFS + RAM + Disk + **S3** + **GitHub** + **Lakehouse** + **Ferrousgate (MCP tools)** + the shell + the override registry are real (with tests); only `Mem`, snapshot/restore, FUSE, MCP remain TODO |
-| `agentvfs-cli` | `agentvfs run '<cmdline>' [--mount /p=ram --mount /repo=disk:/host/dir]`, `info`, `mount` (FUSE — stub), `snapshot`/`restore` (stub) | `run` + `info` work; the rest are TODO |
+| `agentvfs-cli` | `agentvfs run '<cmdline>' [--mount /p=ram --mount /repo=disk:/host/dir]`, `info`, **`serve [--port 8770]`** (HTTP: `POST /execute` `{mounts, cmdline, caller}` → `{stdout, redirected_to}` — the `agent-worker` `vfs_execute` sidecar; optional bearer via `AGENTVFS_HTTP_TOKEN`), `mount` (FUSE — stub), `snapshot`/`restore` (stub) | `run` + `info` + `serve` work; FUSE/snapshot/restore are TODO |
 
 ## Quick start
 

@@ -1,13 +1,17 @@
 //! `agentvfs` CLI — run bash-subset commands against a unified VFS, (FUSE) mount it, snapshot/restore.
 //!
-//! v1: mounts are given as repeatable `--mount /path=spec` flags (`ram`, `disk:/host/root`). A
-//! workspace-config TOML, the remote resources (`s3:`/`github:`/`lakehouse:`/`mem:`/`tools:` — each
-//! behind a cargo feature), the FUSE mount, and snapshot/restore are TODO — see the repo README.
+//! Subcommands: `run '<cmdline>'` (one-shot), `info` (mount table), `serve [--port 8770]` (expose
+//! `execute` over HTTP — the `agent-worker` `vfs_execute` sidecar), `mount`/`snapshot`/`restore`
+//! (TODO). Mounts via repeatable `--mount /path=spec` flags (`ram`, `disk:/host/root`,
+//! `s3:bucket[/prefix]`, `github:owner/repo[@ref]`, `lakehouse:url`, `ferrousgate:url` — per the
+//! build's features); the workspace-config TOML, FUSE mount, and snapshot/restore are TODO.
 
 use agentvfs::{resources::RamResource, Workspace};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::sync::Arc;
+
+mod http;
 
 #[derive(Parser)]
 #[command(name = "agentvfs", version, about = "A unified virtual filesystem for AI agents")]
@@ -25,6 +29,14 @@ enum Cmd {
     Run { cmdline: String },
     /// Print the mount table.
     Info,
+    /// Serve `execute` over HTTP at `POST /execute` (`{mounts, cmdline, caller}` → `{stdout, redirected_to}`).
+    /// The `agent-worker` `vfs_execute` sidecar. The top-level `--mount` flags are ignored — mounts come
+    /// from each request body. Optional bearer auth via `AGENTVFS_HTTP_TOKEN`.
+    Serve {
+        /// Listen on this TCP port.
+        #[arg(long, default_value_t = 8770)]
+        port: u16,
+    },
     /// (TODO) Expose the workspace as a real FUSE filesystem at PATH (needs the `fuse` feature).
     Mount { path: String },
     /// (TODO) Snapshot the workspace tree to a tar at PATH.
@@ -68,6 +80,7 @@ async fn main() -> Result<()> {
                 writeln!(o, "{}\t{}", mp.as_str(), r.id()).context("write")?;
             }
         }
+        Cmd::Serve { port } => http::run(port).await?,
         Cmd::Mount { path } => anyhow::bail!("`agentvfs mount {path}` not implemented yet — rebuild with `--features fuse` once the FUSE bridge (the `fuser` crate) is wired"),
         Cmd::Snapshot { path } => anyhow::bail!("`agentvfs snapshot {path}` not implemented yet — see Workspace::snapshot (TODO: the `tar` dep)"),
         Cmd::Restore { path } => anyhow::bail!("`agentvfs restore {path}` not implemented yet — see Workspace::restore"),
