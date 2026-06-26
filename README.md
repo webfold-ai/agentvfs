@@ -1,5 +1,7 @@
 # agentvfs
 
+![agentvfs social preview](assets/social-card.png)
+
 **A unified virtual filesystem for AI agents** — mount many backends side-by-side under one tree; agents touch all of them with plain bash (`cat` / `grep` / `cp` / `ls` / `wc` / `head` / pipes / redirects / globs). The agent sees *one* filesystem; a dispatcher routes each op to whichever resource owns the path, with a read-cache in front of the slow remote ones. Commands are pluggable, and you can override a command for a specific resource + filetype (e.g. `cat` on a `.parquet` in an `s3` resource → render rows as JSON instead of raw bytes). Workspaces are portable — `snapshot` / `restore` / `clone`.
 
 > **Credit / prior art:** this is a Rust take on the idea behind **[strukto-ai/mirage](https://github.com/strukto-ai/mirage)** (Apache-2.0) — a clean-room reimplementation of *"a unified VFS for agents"*, adapted to this platform's backends (RustFS, the Iceberg lakehouse via Spice, GitHub, `mem`, the `ferrousgate` MCP tool catalog, per-run scratch). Why bother: agents reason about *one* abstraction instead of N SDKs and M MCP servers, leaning on the bash vocabulary LLMs are most fluent in — "any model that already knows bash can use it with zero new vocabulary."
