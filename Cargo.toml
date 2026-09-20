@@ -41,9 +41,21 @@ glob = "0.3"
 tar = "0.4"
 clap = { version = "4", features = ["derive", "env"] }
 # feature-gated backends (kept out of the default build):
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# This ecosystem's own native HTTP client (replacing `reqwest`) — GitHub/Lakehouse/Mem/Ferrousgate
+# all talk HTTP through this, not a generic crate. See `crates/agentvfs/src/resources.rs`.
+bedrock = { git = "https://github.com/Ptyktos/bedrock" }
+# This ecosystem's own hashmap/serialization/encoding library — used here for its `codec::syntax`
+# universal term (`SyntaxTerm`/`parse_surface`/`render_surface`), the `lakehouse` feature's
+# replacement for `serde_json::Value` on Spice's genuinely dynamic SQL-row JSON.
+hashtrinity = { git = "https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git", default-features = false, features = ["syntax"] }
 # S3-compatible object store (RustFS / R2 / Wasabi / SeaweedFS / AWS) — for the `s3` feature.
 object_store = { version = "0.11", features = ["aws"] }
+# Apache OpenDAL — one `Operator` abstraction over 40+ storage backends (S3/GCS/Azure/WebDAV/HDFS/
+# Mongo/Redis/local-fs/memory/…, via `opendal::services`) — for the `opendal` feature. `services-fs`
+# and `services-memory` are enabled here (no external creds needed, used by the crate's own tests);
+# a consumer wanting e.g. `services-gdrive` or `services-s3` adds that feature in its own Cargo.toml —
+# Cargo unifies features across the dependency graph, so no code here has to special-case a backend.
+opendal = { version = "0.54", default-features = false, features = ["services-fs", "services-memory"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
