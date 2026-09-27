@@ -8,17 +8,28 @@
 >
 > The substrate is **one thing, not many**. `sangdb` is the canonical store (the same crate that used to be called `kleis` / `sangorm`, renamed to `sangdb`; `kleis`'s `use sangorm::{Coord, Db, Model}` line is literally `use sangdb::{Coord, Db, Model}` now). `sangdb::ontology` is a submodule of `sangdb` — the same store, different facet. `lore` (LoreLake) is the *runtime* on top of `sangdb`. They are one substrate, not three.
 >
-> | Substrate | What agentvfs mounts | Read mechanism |
-> |---|---|---|
-> | **sangdb** (the unified multi-store substrate — `~/projects/sangdb`) | `/store/<scheme>://<conn>/<path>` where `<scheme>://<conn>` is dispatched by `LiveSource::from_str`. Currently supported schemes: `postgres://`, `mysql://`, `mariadb://`, `sqlite://`, `mongodb://`, `valkey://`, `redis://`, `etcd://`, `meilisearch://`, `elasticsearch://`, `opensearch://`, `qdrant://`, `weaviate://`, `milvus://`, `pinecone://`, `spicedb://`, `neo4j://`, `arangodb://`, `bolt://`. | **Direct reads** through sangdb's own adapters. One read path, ~20 backends, all under one ontology. |
-> | **lore** (the runtime on top of sangdb — `~/projects/lore`, the LoreLake) | `/lore/<realm>/<file>` | Direct lore runtime reads. Lore is *not* a separate store — it's the runtime layer above sangdb, so its `/lore/<realm>/<file>` reads resolve to sangdb through the lore runtime. |
-> | **conduit** (the events / AOF substrate — `~/projects/conduit`) | `/conduit/<sink>/<event>` | Direct AOF reads (formerly `ferrousgate`, renamed). The substrate's own `Signer::verify` is the read gate on `stat`. |
-> | **caretaker-forge** (source forge substrate — `~/projects/.agent-work/wt-caretaker-init`) | `/forge/<provider>/<repo>/...` | Direct reads from `NativeRepositoryRef` / `NativeChangeSnapshot` for GitHub/GitLab/Gitea. |
-> | **telos-policy** (Cedar + OPA + AuthZed + GoRules — `~/projects/telos`) | `/policy/<engine>/<subject>/<action>/<resource>` where `<engine> ∈ {cedar, opa, authzed, gorules}` | Direct reads through telos-policy's combinator surface. `/policy/cedar/...` returns a Cedar decision; `/policy/authzed/...` checks the SpiceDB graph; `/policy/opa/...` evaluates rego via the in-process `regorus` interpreter; `/policy/gorules/...` evaluates the JDM via `zen-engine`. The proof side is in `telos-verify`'s `PolicyCombinators.lean`. |
-> | **telos-receipt** (decision receipts — `~/projects/telos`) | `/receipts/<receipt_id>` | Direct `DecisionReceipt` reads. |
-> | **local agent sessions** (Claude Code / Codex CLI) | `/claude/sessions/...`, `/codex/sessions/...` | Direct JSONL reads from `~/.claude/projects/**/*.jsonl` and `~/.codex/sessions/rollout-*.jsonl`. |
+> ### The substrate-direct backends (what's actually wired in the substrate today)
 >
-> The remote-resource story is now genuinely minimal: a single HTTP-fallback resource for codebases that live off-host where the sangdb `LiveSource` doesn't cover (S3/GCS/Azure without sangdb's storage adapter, Iceberg without a Postgres-backed Spice, etc.).
+> **sangdb (the canonical store, `~/projects/sangdb`)** — `LiveSource::from_str` dispatches by connection-string scheme:
+>
+> | Family | Variants | Substrate module |
+> |---|---|---|
+> | SQL | `postgres://`, `postgresql://`, `mysql://`, `mariadb://`, `sqlite://` | `sangdb::sqlexec` + `sangdb::sqlite` |
+> | Document | `mongodb://`, `mongodb+srv://` | `sangdb::bson` (Prisma-compatible) |
+> | KV | `valkey://`, `redis://`, `etcd://` | `sangdb::resp` |
+> | Search | `meilisearch://`, `elasticsearch://`, `opensearch://` | `sangdb::meili` (in sangdb-core) |
+> | Vector | `qdrant://`, `weaviate://`, `milvus://`, `pinecone://` | `sangdb::vector` (LSH + qwalk) |
+> | Graph | `spicedb://`, `neo4j://`, `bolt://`, `arangodb://` | `sangdb::ontology::dbx` (AuthZed/Neo4j/Arango) |
+>
+> **sangdb-core (the extracted form, `~/projects/fold-worktrees/sangdb-core`)** adds the chunk / object store layer that `sangdb::Store` is too thin to host. Three more real backends:
+>
+> | Variant | Substrate | What's wired |
+> |---|---|---|
+> | `s3://…` (AWS / **RustFS** / Garage / Wasabi / MinIO / R2 — anything SigV4) | `s3.rs` over `hashtrinity::sync::s3::S3` (native AWS-SigV4 client, no `rusoto`/`aws-sdk`) | `S3ChunkBackend` — content-addressed chunks per object; covers garage/rustfs/wasabi by AWS-SigV4 wire-compat |
+> | Native MQTT v3.1.1 | `mqtt.rs` (tokio + rustls, no `rumqttc`) | client connect / publish / subscribe / QoS 0-2 / TLS — ThingsBoard / SCADA edge gateway transport |
+> | Read-only SQLite (Garage `db.sqlite` reader) | `sqlite.rs` | seam that makes an existing garage store readable in place, no migration |
+>
+> The sangdb-core README's 18-system TOC also lists `clickhouse`, `iceberg`, `vortex` in the row face and `datafusion`, `spark`, `polars`, `hadoop` in the column face — these are documented targets, not yet implemented as `ChunkBackend` impls in the extracted crate; the data model supports them via the `Seed` row face and the `foldKey` column face. `agentvfs`'s `SangdbResource` forwards the connection string through `LiveSource::from_str` and to whatever backend the substrate picks — when the clickhouse/iceberg/vortex `ChunkBackend`s land, no agentvfs code needs to change.
 
 ## Crates
 
@@ -39,7 +50,11 @@ agentvfs --mount /store=sangdb:/var/lib/sangdb/main.db \
 agentvfs --mount /store=sangdb:/var/lib/sangdb/main.db \
          run 'cat /store/qdrant://qdrant.internal:6333/collections/docs/items/<id>'
 
-# 2. telos-policy as a file — Cedar / OPA / AuthZed / GoRules:
+# 2. sangdb-core's s3 backend (garage / rustfs / wasabi / AWS — anything SigV4)
+agentvfs --mount /store=sangdb-core:/var/lib/sangdb-core/main.db \
+         run 'cat /store/s3://my-bucket/chunks/<blake3-hash>'
+
+# 3. telos-policy as a file — Cedar / OPA / AuthZed / GoRules:
 agentvfs --mount /policy=telos-policy:/etc/telos/policy \
          run 'cat /policy/cedar/agent.alice/invoke/jobs.json'
 agentvfs --mount /policy=telos-policy:/etc/telos/policy \
@@ -47,13 +62,13 @@ agentvfs --mount /policy=telos-policy:/etc/telos/policy \
 agentvfs --mount /policy=telos-policy:/etc/telos/policy \
          run 'cat /policy/authzed/document:read/<doc>'
 
-# 3. Mix substrate + scratch in one workspace:
+# 4. Mix substrate + scratch in one workspace:
 agentvfs --mount /store=sangdb:/var/lib/sangdb/main.db \
          --mount /policy=telos-policy:/etc/telos/policy \
          --mount /work=ram \
          run 'cat /store/postgres://u:p@db/jobs/<id>.json | jq .tenant_id > /work/t && cat /policy/cedar/$(cat /work/t)/invoke/jobs.json | jq .allowed'
 
-# 4. Local agent sessions (no network, no bedrock dep):
+# 5. Local agent sessions (no network, no bedrock dep):
 cargo run -p agentvfs-cli --features local_sessions -- \
   --mount /claude=claude --mount /codex=codex run 'ls /claude/sessions | head'
 
@@ -84,7 +99,8 @@ on the agent's filesystem as it is in the substrate store.
 
 | Resource | Feature | What it mounts | Read mechanism |
 | --- | --- | --- | --- |
-| `SangdbResource` | `sangdb` | **sangdb** — the unified multi-store substrate. `LiveSource::from_str` dispatches the connection-string scheme to the right adapter (Postgres / MySQL / SQLite / RocksDB / MongoDB / Valkey-Redis-Etcd / Meilisearch-ElasticSearch-OpenSearch / Qdrant-Weaviate-Milvus-Pinecone / SpiceDb-Neo4j-ArangoDB). `/store/<scheme>://<conn>/<path>` reads go through the ontology adapter for that store family; the ontology schemas (`agent_sessions`, `board`, `civic`, `codebase_memory`, `conflicts`, `dbx`, `foundry`, `geopolity`, `infra`, …) are sangdb submodules. | Direct reads through sangdb's `SqlTable`/`SqlQuery`/`Kvlog`/ontology adapters — one read path, many backends. |
+| `SangdbResource` | `sangdb` | **sangdb** — the unified multi-store substrate. `LiveSource::from_str` dispatches the connection-string scheme to the right adapter (Postgres / MySQL / SQLite / MongoDB / Valkey-Redis-Etcd / Meilisearch-ElasticSearch-OpenSearch / Qdrant-Weaviate-Milvus-Pinecone / SpiceDb-Neo4j-ArangoDB). `/store/<scheme>://<conn>/<path>` reads go through the ontology adapter for that store family; the ontology schemas (`agent_sessions`, `board`, `civic`, `codebase_memory`, `conflicts`, `dbx`, `foundry`, `geopolity`, `infra`, …) are sangdb submodules. | Direct reads through sangdb's `SqlTable`/`SqlQuery`/`Kvlog`/ontology adapters — one read path, many backends. |
+| `SangdbCoreResource` | `sangdb-core` | **sangdb-core** — the extracted form, adds the chunk/object store layer that `sangdb::Store` is too thin to host. Native `hashtrinity::sync::s3::S3` for S3-compatible storage (RustFS / Garage / Wasabi / MinIO / AWS), native MQTT v3.1.1, read-only SQLite (Garage `db.sqlite`). | Direct reads through sangdb-core's `S3ChunkBackend` (SigV4 signed) + `mqtt::Client` + `sqlite::Reader`. |
 | `LoreResource` | `lore` | **lore (LoreLake)** — the runtime layer on top of sangdb. `/lore/<realm>/<file>`. | Direct `lore::runtime()` reads; lore is *not* a separate store, it's the runtime view over sangdb. |
 | `ConduitResource` | `conduit` | **conduit** — the events / AOF substrate (formerly `ferrousgate`, renamed). `/conduit/<sink>/<event>` returns the most recent AOF event for the named sink; `/conduit/<sink>/recent.jsonl` returns the tail as JSONL. | Direct AOF reads; the substrate's own `Signer::verify` is the read gate on `stat`. |
 | `CaretakerForgeResource` | `caretaker-forge` | **caretaker-forge** — the source-forge substrate (GitHub/GitLab/Gitea adapters behind one trait). `/forge/<provider>/<repo>/...` mounts the local `NativeRepositoryRef` / `NativeChangeSnapshot` state. | Direct reads of the on-disk forge state — the local mirror of `VerifiedWebhook` events + `NormalisedEvent` payloads. |
@@ -96,15 +112,15 @@ on the agent's filesystem as it is in the substrate store.
 ### Remote (off-host data; one HTTP-fallback resource)
 
 These resources exist for the rare case where the data isn't covered by
-the substrate's `LiveSource` dispatch — typically S3 / GCS / Azure without
-sangdb's storage adapter, Iceberg without a Postgres-backed Spice, etc.
-They are **not** the default and not the substrate-aligned path.
+the substrate's `LiveSource` dispatch — e.g. object stores that don't speak
+SigV4, or backends where sangdb's adapter hasn't landed yet. They are
+**not** the default and not the substrate-aligned path.
 
 | Resource | Feature | What it mounts | Status |
 | --- | --- | --- | --- |
 | `RamResource` | (always) | an in-memory tree — the per-agent-run **scratch** space, and the test fixture | **real** |
 | `DiskResource` | `disk` (default) | a real local directory, sandboxed to its root | **real** |
-| `RemoteHttpResource` | `remote-http` | a generic HTTP-fallback resource for off-host data (the catch-all that replaces the per-backend remote resources) | stub (the substrate-direct path covers everything else) |
+| `RemoteHttpResource` | `remote-http` | a generic HTTP-fallback resource for off-host data (the catch-all) | stub (the substrate-direct path covers everything else) |
 
 ## Why substrate-direct?
 
@@ -125,12 +141,13 @@ The Ptyktos substrate directive (`biota` for HTTP, `transport` for TCP/TLS, `san
 
 ## Status / caveats
 
-- **Substrate-direct is the headline.** `SangdbResource` / `LoreResource` / `ConduitResource` / `CaretakerForgeResource` / `TeloPolicyResource` / `TeloReceiptsResource` mount the on-disk substrate state directly — no HTTP, no SDK, no MCP round-trip.
+- **Substrate-direct is the headline.** `SangdbResource` / `SangdbCoreResource` / `LoreResource` / `ConduitResource` / `CaretakerForgeResource` / `TeloPolicyResource` / `TeloReceiptsResource` mount the on-disk substrate state directly — no HTTP, no SDK, no MCP round-trip.
 - **`sangdb` is the unified substrate.** It is what `kleis` / `sangorm` was renamed to. `sangdb::ontology` is a submodule of sangdb; `lore` is the runtime on top of sangdb. They are one substrate, not three.
-- **`sangdb::ontology::dbx::LiveSource::from_str` already dispatches ~20 backends** by connection-string scheme: Postgres / MySQL / SQLite / RocksDB / MongoDB / Valkey-Redis-Etcd / Meilisearch-ElasticSearch-OpenSearch / Qdrant-Weaviate-Milvus-Pinecone / SpiceDb-Neo4j-ArangoDB. `agentvfs` forwards `<scheme>://<conn>` directly to it; the dispatch is one line.
+- **`sangdb::ontology::dbx::LiveSource::from_str` already dispatches the real backends** by connection-string scheme: Postgres / MySQL / SQLite / MongoDB / Valkey-Redis-Etcd / Meilisearch-ElasticSearch-OpenSearch / Qdrant-Weaviate-Milvus-Pinecone / SpiceDb-Neo4j-ArangoDB. `agentvfs` forwards `<scheme>://<conn>` directly to it; the dispatch is one line.
+- **`sangdb-core` adds the chunk/object layer** the canonical `sangdb::Store` is too thin to host: `S3ChunkBackend` over `hashtrinity::sync::s3::S3` (RustFS / Garage / Wasabi / MinIO / AWS via SigV4, no aws-sdk dep), native MQTT v3.1.1 over tokio+rustls (no rumqttc), and the read-only Garage `db.sqlite` reader. The sangdb-core README's 18-system TOC also lists `clickhouse`, `iceberg`, `vortex` (row face) and `datafusion`, `spark`, `polars`, `hadoop` (column face) as documented targets — not yet implemented as `ChunkBackend` impls, but the data model supports them via the `Seed` row face and the `foldKey` column face; `agentvfs`'s `SangdbCoreResource` will pick them up when they land, with no agentvfs code change.
 - **`telos-policy` has Cedar + OPA-via-regorus + AuthZed/SpiceDB + GoRules/JDM combinators** (the same surface `telos-verify::PolicyCombinators.lean` proves correct). `agentvfs`'s `TeloPolicyResource` exposes them under `/policy/<engine>/<subject>/<action>/<resource>` — `<engine>` picks the combinator. OPA evaluates rego in-process via `regorus`; no OPA sidecar.
 - **Local agent sessions** — `ClaudeResource` / `CodexResource` are the reference substrate-direct resources: zero network, zero bedrock dep, 14/14 tests green on `--features local_sessions`.
-- **Skeleton / TODO** — substrate-direct resources (SangdbResource, LoreResource, ConduitResource, CaretakerForgeResource, TeloPolicyResource, TeloReceiptsResource) are sketched but not all wired up. The local-sessions pair (ClaudeResource + CodexResource) is the canonical implementation pattern; the others follow the same shape.
+- **Skeleton / TODO** — substrate-direct resources (SangdbResource, SangdbCoreResource, LoreResource, ConduitResource, CaretakerForgeResource, TeloPolicyResource, TeloReceiptsResource) are sketched but not all wired up. The local-sessions pair (ClaudeResource + CodexResource) is the canonical implementation pattern; the others follow the same shape.
 - `cargo build`/`test`/`clippy --workspace --all-targets` pass per-feature in a networked environment (verified building the `local_sessions` feature, 14/14 tests green). Written to the workspace lints (no `unwrap`/`panic!`/`println!`/`dbg!` in non-test code).
 - v1 bash is a *small subset* on purpose (pipelines + one redirect + globs + quoting — no subshells/control-flow/env-vars/substitution) — that corpus is exactly what LLMs over-reach with; predictability first.
 
