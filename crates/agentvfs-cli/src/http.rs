@@ -10,7 +10,7 @@
 //!   resolved with the same spec parser the `agentvfs run --mount` CLI uses (`ram`, `disk:/host/root`,
 //!   `s3:bucket[/prefix]`, `github:owner/repo[@ref]`, `lakehouse:<spice-url>`, `ferrousgate:<gate-url>`,
 //!   `mem:<mem-server-url>` — per the build's features). `caller` is optional; its `token` is forwarded
-//!   to ferrousgate-backed resources (confused-deputy: the workspace acts as the caller, not as the service).
+//!   to tenant-backed resources (confused-deputy: the workspace acts as the caller, not as the service).
 //!
 //! ## Auth
 //! Optional shared secret on the caller→agentvfs hop: set `AGENTVFS_HTTP_TOKEN` and `/execute`
