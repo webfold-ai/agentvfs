@@ -6,14 +6,33 @@ members = ["crates/*"]
 #                   (a backend that presents as a subtree), the Command/registry layer (bash-subset
 #                   builtins + user commands + per-(resource,filetype) overrides), a tiny pipeline
 #                   interpreter (`cmd | cmd > path` + globs), snapshot/restore, the dispatcher+cache.
-#                   Resources: RAM + Disk (real); S3/RustFS, GitHub, Lakehouse (Spice/Iceberg), Mem,
-#                   Ferrousgate (MCP tools as files) — all real, feature-gated. `fuse` + `mcp` features stubbed.
+#
+#                   HEADLINE: Substrate-direct resources mount the Ptyktos substrate primitives
+#                   DIRECTLY as files (no HTTP hop, no remote SDK, no MCP round-trip):
+#                     - KleisResource         — kleis kvlog AOF + CredentialStore ACL
+#                     - SangdbResource        — sangdb multi-store ontology (SQLite + PSQL + kvlog +
+#                                              Redis + Kafka + MQTT + ClickHouse + S3 + Git +
+#                                              HuggingFace Hub + 40+ more, all under one tree)
+#                     - LoreResource          — lore (LoreLake) runtime state
+#                     - CaretakerForgeResource — caretaker-forge (GitHub/GitLab/Gitea) state
+#                     - CaretakerEvidenceResource — caretaker-evidence SignedEvidence AOF
+#                     - CaretakerPolicyResource — caretaker-policy Cedar decisions
+#                     - TeloReceiptsResource  — telos-receipt DecisionReceipt
+#                     - ClaudeResource / CodexResource — local session JSONL
+#                       (`~/.claude/projects/**/*.jsonl`, `~/.codex/sessions/rollout-*.jsonl`)
+#
+#                   Plus remote resources for off-host data:
+#                     RAM + Disk (always); S3/RustFS, GitHub, Lakehouse (Spice/Iceberg), Mem,
+#                     Ferrousgate (MCP tools as files), OpenDAL (40+ backends through one adapter).
+#
 #   agentvfs-cli  — `agentvfs run '<cmdline>'`, `mount <path>` (FUSE), `snapshot`/`restore`, against a
 #                   workspace config TOML (mountpoint -> resource).
 #
 # A Rust take on the idea behind strukto-ai/mirage (Apache-2.0) — a unified VFS for agents — adapted
 # to this platform (Hermes/Temporal + Claude Code; backends = RustFS, the lakehouse, mem, extract4llm,
-# ferrousgate). Clean-room reimplementation of the concept; credit in the README.
+# ferrousgate). The substrate-direct path is the headline because Ptyktos substrate identity
+# (hashtrinity::Table rows, apeiron::Map entries) survives the mount bit-for-bit: what the agent
+# reads through bash is what the substrate wrote, with no serde or HTTP layer in between.
 
 [workspace.package]
 edition = "2021"
@@ -43,11 +62,17 @@ clap = { version = "4", features = ["derive", "env"] }
 # feature-gated backends (kept out of the default build):
 # This ecosystem's own native HTTP client (replacing `reqwest`) — GitHub/Lakehouse/Mem/Ferrousgate
 # all talk HTTP through this, not a generic crate. See `crates/agentvfs/src/resources.rs`.
+# Note 2026-09-28: bedrock currently does not compile (34 pre-existing errors per the
+# hosting-runtime workspace comment); we follow the substrate directive and use the standalone
+# `transport` crate (the extracted transport kernel from bedrock) instead, which is in
+# `~/projects/transport` and compiles clean. The bedrock path-dep stays here as a placeholder
+# for the eventual bedrock restoration.
 bedrock = { git = "https://github.com/Ptyktos/bedrock" }
+transport = { path = "/home/ctown/projects/transport", default-features = false, features = ["native"] }
 # This ecosystem's own hashmap/serialization/encoding library — used here for its `codec::syntax`
 # universal term (`SyntaxTerm`/`parse_surface`/`render_surface`), the `lakehouse` feature's
 # replacement for `serde_json::Value` on Spice's genuinely dynamic SQL-row JSON.
-hashtrinity = { git = "https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git", default-features = false, features = ["syntax"] }
+hashtrinity = { git = "https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git", default-features = false, features = ["syntax", "hex", "base64"] }
 # S3-compatible object store (RustFS / R2 / Wasabi / SeaweedFS / AWS) — for the `s3` feature.
 object_store = { version = "0.11", features = ["aws"] }
 # Apache OpenDAL — one `Operator` abstraction over 40+ storage backends (S3/GCS/Azure/WebDAV/HDFS/

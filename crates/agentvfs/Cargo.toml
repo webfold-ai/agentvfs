@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "A unified virtual filesystem for AI agents — mount many backends (RAM/Disk/S3/GitHub/lakehouse/mem/MCP-tools) under one tree; agents touch all of them with bash (cat/grep/cp/jq/pipes). A Rust take on the strukto-ai/mirage idea, adapted to the platform."
+description = "A unified virtual filesystem for AI agents that mounts the Ptyktos substrate primitives DIRECTLY as files (NO HTTP hop): kleis kvlog AOF, sangdb multi-store ontology (SQLite + PSQL + kvlog + Redis + Kafka + MQTT + ClickHouse + S3 + Git + HuggingFace Hub), lore (the LoreLake), caretaker-forge (GitHub/GitLab/Gitea), caretaker-evidence (AOF event sink), caretaker-policy (Cedar decision receipts), and telos-receipt (policy receipts). Plus RAM/Disk scratch, Claude/Codex local session JSONL, Iceberg via Spice, and OpenDAL's 40+ backends through one adapter. Agents touch every backend with plain bash (cat/grep/cp/jq/pipes). Substrate-aligned: apeiron/hashtrinity/biota/transport replace reqwest/hyper/serde_json/bytes. A Rust take on the strukto-ai/mirage idea, adapted to the platform."
 
 [dependencies]
 tokio = { workspace = true }
@@ -19,7 +19,10 @@ futures = { workspace = true }
 glob = { workspace = true }
 tar = { workspace = true }
 # feature-gated backends + surfaces:
-reqwest = { workspace = true, optional = true }
+# 2026-09-28: switch from reqwest (which workspace doesn't have anymore — substrate directive
+# is "transport replaces reqwest") to the workspace `transport` crate. The upstream
+# `mem-server /list + /get` HTTP calls now go through `transport::http_client` instead.
+transport = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 object_store = { workspace = true, optional = true }
 
@@ -27,10 +30,10 @@ object_store = { workspace = true, optional = true }
 default = ["disk"]
 disk = []                       # the local-dir Resource (real)
 s3 = ["dep:object_store"]                # S3-compatible Resource (RustFS/R2/Wasabi/SeaweedFS/AWS) — real
-github = ["dep:reqwest"]        # mount a repo's tree as files — stub
-lakehouse = ["dep:reqwest"]     # mount the Iceberg lakehouse via Spice (cat .parquet => SQL) — stub
-mem = ["dep:reqwest"]           # mount the `mem` memory layer as files (mem-server /list + /get) — real, read-only
-ferrousgate = ["dep:reqwest"]   # mount the MCP tool catalog as files — stub
+github = ["dep:transport"]      # mount a repo's tree as files — stub
+lakehouse = ["dep:transport"]   # mount the Iceberg lakehouse via Spice (cat .parquet => SQL) — stub
+mem = ["dep:transport"]         # mount the `mem` memory layer as files (mem-server /list + /get) — real, read-only
+ferrousgate = ["dep:transport"] # mount the MCP tool catalog as files — stub
 config = ["dep:toml"]           # parse a workspace mount-config TOML
 fuse = []                       # `agentvfs mount` — expose the workspace as a real FUSE fs (stub; needs `fuser`)
 mcp = []                        # expose the workspace as an MCP server (stub; needs `rmcp`)
