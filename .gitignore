@@ -1,4 +1,5 @@
 /target
+/.integration-build/
 **/*.rs.bk
 .env
 *.log

@@ -32,14 +32,14 @@ bytes = { workspace = true }
 # These mirror the `agentvfs` lib backends. They must be declared *here* (not just enabled on the
 # `agentvfs` dep) because `main.rs` gates the `build_resource` match arms with `#[cfg(feature = "…")]`,
 # which checks *this* crate's features. `default` turns them all on (the normal `cargo build`/`install`).
-default = ["disk", "config", "s3", "github", "lakehouse", "ferrousgate", "mem"]
+default = ["disk", "config", "s3", "github", "lakehouse", "mem", "artifacts"]
 disk = ["agentvfs/disk"]
 config = ["agentvfs/config"]
 s3 = ["agentvfs/s3"]
 github = ["agentvfs/github"]
 lakehouse = ["agentvfs/lakehouse"]
-ferrousgate = ["agentvfs/ferrousgate"]
 mem = ["agentvfs/mem"]
+artifacts = ["agentvfs/artifacts"]
 
 [lints]
 workspace = true

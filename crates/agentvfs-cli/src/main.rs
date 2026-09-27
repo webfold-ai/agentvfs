@@ -5,7 +5,7 @@
 //! (the snapshotable mounts ↔ a tar archive), `mount` (FUSE — TODO). Mounts come from `--config <toml>`
 //! (a `[mounts]` table of `"/path" = "<spec>"` — see `workspace.example.toml`) and/or repeatable
 //! `--mount /path=spec` flags (`ram`, `disk:/host/root`, `s3:bucket[/prefix]`, `github:owner/repo[@ref]`,
-//! `lakehouse:<spice-url>`, `ferrousgate:<gate-url>`, `mem:<mem-server-url>` — per the build's features;
+//! `lakehouse:<spice-url>`, `mem:<mem-server-url>` — per the build's features;
 //! `--mount` overrides a config entry on a clashing path; neither given ⇒ a bare RAM scratch at `/`).
 //! The FUSE mount is still TODO.
 //!
@@ -233,11 +233,6 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
             agentvfs::resources::LakehouseResource::new(config)
                 .with_context(|| format!("building lakehouse resource from `{spec}`"))?,
         )),
-        #[cfg(feature = "ferrousgate")]
-        Some(("ferrousgate", config)) => Ok(Arc::new(
-            agentvfs::resources::FerrousgateResource::new(config)
-                .with_context(|| format!("building ferrousgate resource from `{spec}`"))?,
-        )),
         #[cfg(feature = "mem")]
         Some(("mem", config)) => Ok(Arc::new(agentvfs::resources::MemResource::new(config))),
         #[cfg(feature = "artifacts")]
@@ -246,7 +241,9 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
             // --mount /artifacts=artifacts:http://127.0.0.1:8181:$CONDUIT_SERVICE_TOKEN
             // Or set $PTYKTOS_ARTIFACT_URL / $CONDUIT_SERVICE_TOKEN; <config> can be empty
             // to fall back to those env vars.
-            let (base, token) = if let Some((b, t)) = config.split_once(':') {
+            // Split from the RIGHT: base URLs contain `://` and `:port`, so the token is
+            // everything after the last `:` (e.g. `artifacts:http://127.0.0.1:8181:ptyktos`).
+            let (base, token) = if let Some((b, t)) = config.rsplit_once(':') {
                 (b.to_string(), t.to_string())
             } else {
                 (
@@ -272,11 +269,6 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
                 if cfg!(feature = "lakehouse") {
                     hint.push_str(
                         ", `lakehouse:<spice-url>` (e.g. `lakehouse:http://spiced:8090`)",
-                    );
-                }
-                if cfg!(feature = "ferrousgate") {
-                    hint.push_str(
-                        ", `ferrousgate:<gate-url>` (e.g. `ferrousgate:http://ferrousgate:4999`)",
                     );
                 }
                 if cfg!(feature = "mem") {

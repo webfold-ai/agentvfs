@@ -10,6 +10,5 @@
 # "/github" = "github:sanguinehost/agentvfs@main"           # needs --features github
 # "/lake"   = "lakehouse:http://spiced:8090"                # needs --features lakehouse
 # "/mem"    = "mem:http://mem-server:7785"                  # needs --features mem
-# "/tools"  = "ferrousgate:https://gate.tasmanian.cloud"    # needs --features ferrousgate
 
 # (With neither --config nor --mount, `agentvfs` mounts a bare RAM scratch at `/`.)

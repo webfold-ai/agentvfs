@@ -7,8 +7,8 @@
 //!   `GitHubResource` (`github` — mount a repo's tree), `LakehouseResource` (`lakehouse` — Iceberg via
 //!   Spice; `cat /lake/ns/table.parquet | jq …` ⇒ a SQL query under the hood), `MemResource` (`mem` —
 //!   the memory layer as files: `…/<tenant>/<kind>/<id>/{facts,episodes}/<id>.json`, read-only over
-//!   `mem-server`'s `/list` + `/get`), `FerrousgateResource` (`ferrousgate` — the MCP tool catalog as
-//!   files: write args, read results). Tenant-data resources forward the `Caller` to ferrousgate
+//!   `mem-server`'s `/list` + `/get`), `ArtifactsResource` (conduit` — the MCP tool catalog as
+//!   files: write args, read results). Tenant-data resources forward the `Caller` to conduit
 //!   (confused-deputy stop — query as the caller, not as the worker).
 //! - feature-gated substrate-direct backends — [`SangdbResource`] (`sangdb` — the unified multi-store
 //!   substrate, formerly `kleis`/`sangorm`; the agent's `cat /store/postgres://…/agent_sessions/<t>.json`
@@ -330,8 +330,8 @@ mod disk {
 }
 
 // ── feature-gated remote-backend resources ──────────────────────────────────
-// Each is its own module below (`s3`, `github`, `lakehouse`, `mem`, `ferrousgate`), feature-gated.
-// They're all implemented now; any future stub should still forward the `Caller` to ferrousgate.
+// Each is its own module below (`s3`, `github`, `lakehouse`, `mem`, `artifacts`), feature-gated.
+// They're all implemented now; any future stub should still forward the `Caller` to conduit.
 
 // S3-compatible (RustFS / R2 / Wasabi / SeaweedFS / AWS). Real, behind the `s3` feature — built on
 // `object_store`'s `AmazonS3`. `mkdir` is a no-op (S3 has no real directories — the prefix springs
@@ -592,7 +592,7 @@ mod github {
     /// Mount a GitHub repo's tree as files (read-only). `git_ref` may be empty (the repo's default
     /// branch), or a branch / tag / commit SHA.
     pub struct GitHubResource {
-        http: reqwest::Client,
+        http: transport::http_client::Client,
         owner: String,
         repo: String,
         git_ref: String,
@@ -605,10 +605,7 @@ mod github {
             repo: impl Into<String>,
             git_ref: impl Into<String>,
         ) -> Result<Self> {
-            let http = reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .build()
-                .context("building reqwest client for github")?;
+            let http = transport::http_client::Client::new();
             Ok(Self {
                 http,
                 owner: owner.into(),
@@ -644,18 +641,18 @@ mod github {
             let mut req = self
                 .http
                 .get(&url)
-                .header("Accept", "application/vnd.github+json");
+                .header("accept", "application/vnd.github+json");
             if let Some(t) = &self.token {
-                req = req.bearer_auth(t);
+                req = req.header("authorization", format!("Bearer {t}"));
             }
             let resp = req.send().await.with_context(|| format!("GET {url}"))?;
             let status = resp.status();
             if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                anyhow::bail!("GitHub {status} on {}: {}", p.as_str(), body.trim());
+                let raw = resp.stream_body();
+                let body = String::from_utf8_lossy(&raw);
+                anyhow::bail!("GitHub {} on {}: {}", status.as_u16(), p.as_str(), body.trim());
             }
-            resp.json::<ContentsResp>()
-                .await
+            serde_json::from_slice::<ContentsResp>(&resp.stream_body())
                 .with_context(|| format!("parsing JSON from {url}"))
         }
     }
@@ -734,13 +731,11 @@ mod github {
                         .get(&url)
                         .send()
                         .await
-                        .with_context(|| format!("downloading {url}"))?
-                        .error_for_status()
                         .with_context(|| format!("downloading {url}"))?;
-                    Ok(resp
-                        .bytes()
-                        .await
-                        .with_context(|| format!("reading body from {url}"))?)
+                    if !resp.status().is_success() {
+                        anyhow::bail!("downloading {url}: HTTP {}", resp.status().as_u16());
+                    }
+                    Ok(Bytes::from(resp.stream_body()))
                 }
             }
         }
@@ -800,7 +795,7 @@ mod github {
 // Lakehouse: mount the Iceberg lakehouse via Spice. `/<namespace>/<table>` — listing = catalog,
 // `cat /<ns>/<table>` ⇒ a `SELECT * FROM "<ns>"."<table>"` against Spice's `/v1/sql`, rendered as
 // NDJSON bytes (one JSON row per line — `… | jq` works directly). Read-only; writes belong on the
-// IcebergSink path (auspublic-core / extract4llm), not here. TODO: forward the Caller to ferrousgate
+// IcebergSink path (auspublic-core / extract4llm), not here. TODO: forward the Caller to conduit
 // for tenant tables (currently uses a single static spice_url + no per-caller auth).
 #[cfg(feature = "lakehouse")]
 pub use lakehouse::LakehouseResource;
@@ -823,16 +818,13 @@ mod lakehouse {
     /// rows — fine for catalogue + sample queries; large tables buffer the whole result in memory
     /// (a streaming variant + `WHERE`/`LIMIT` via filename query-args are a follow-up).
     pub struct LakehouseResource {
-        http: reqwest::Client,
+        http: transport::http_client::Client,
         spice_url: String,
     }
 
     impl LakehouseResource {
         pub fn new(spice_url: impl Into<String>) -> Result<Self> {
-            let http = reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .build()
-                .context("building reqwest client for lakehouse")?;
+            let http = transport::http_client::Client::new();
             Ok(Self {
                 http,
                 spice_url: spice_url.into(),
@@ -844,21 +836,21 @@ mod lakehouse {
             let mut req = self
                 .http
                 .post(&url)
-                .header("Content-Type", "text/plain")
-                .body(query.to_owned());
-            // Per-Caller authn: forward the user's bearer when Spice is fronted by ferrousgate
+                .header("content-type", "text/plain")
+                .body(query.as_bytes().to_vec());
+            // Per-Caller authn: forward the user's bearer when Spice is fronted by conduit
             // (confused-deputy stop — without this, tenant tables would be readable as the worker).
             if let Some(t) = caller.token.as_deref().filter(|t| !t.is_empty()) {
-                req = req.bearer_auth(t);
+                req = req.header("authorization", format!("Bearer {t}"));
             }
             let resp = req.send().await.with_context(|| format!("POST {url}"))?;
             let status = resp.status();
             if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                anyhow::bail!("Spice /v1/sql returned {status}: {}", body.trim());
+                let raw = resp.stream_body();
+                let body = String::from_utf8_lossy(&raw);
+                anyhow::bail!("Spice /v1/sql returned {}: {}", status.as_u16(), body.trim());
             }
-            resp.json::<serde_json::Value>()
-                .await
+            serde_json::from_slice::<serde_json::Value>(&resp.stream_body())
                 .with_context(|| format!("parsing JSON from {url}"))
         }
     }
@@ -1039,9 +1031,9 @@ mod mem {
     ///
     /// Read-only: writing memory is `mem-server`'s `POST /write` (LLM extraction + bi-temporal
     /// resolution), not a file write. The `Caller`'s `token` is forwarded as `Authorization: Bearer`
-    /// — confused-deputy stop: when mem-server is fronted by ferrousgate, that's the per-caller authz.
+    /// — confused-deputy stop: when mem-server is fronted by conduit, that's the per-caller authz.
     pub struct MemResource {
-        http: reqwest::Client,
+        http: transport::http_client::Client,
         mem_url: String,
     }
 
@@ -1077,10 +1069,7 @@ mod mem {
     impl MemResource {
         pub fn new(mem_url: impl Into<String>) -> Self {
             // Builder is infallible here (no custom TLS roots etc.); fall back to the default client.
-            let http = reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .build()
-                .unwrap_or_default();
+            let http = transport::http_client::Client::new();
             Self {
                 http,
                 mem_url: mem_url.into(),
@@ -1098,18 +1087,24 @@ mod mem {
                 self.mem_url.trim_end_matches('/'),
                 path.trim_start_matches('/')
             );
-            let mut req = self.http.post(&url).json(body);
+            let payload = serde_json::to_vec(body)
+                .with_context(|| format!("serializing mem-server request for {url}"))?;
+            let mut req = self
+                .http
+                .post(&url)
+                .header("content-type", "application/json")
+                .body(payload);
             if let Some(t) = caller.token.as_deref().filter(|t| !t.is_empty()) {
-                req = req.bearer_auth(t);
+                req = req.header("authorization", format!("Bearer {t}"));
             }
             let resp = req.send().await.with_context(|| format!("POST {url}"))?;
             let status = resp.status();
             if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                anyhow::bail!("mem-server {url} returned {status}: {}", body.trim());
+                let raw = resp.stream_body();
+                let body = String::from_utf8_lossy(&raw);
+                anyhow::bail!("mem-server {url} returned {}: {}", status.as_u16(), body.trim());
             }
-            resp.json::<R>()
-                .await
+            serde_json::from_slice::<R>(&resp.stream_body())
                 .with_context(|| format!("parsing JSON from {url}"))
         }
 
@@ -1283,30 +1278,22 @@ mod mem {
     }
 }
 
-// Ferrousgate: the MCP tool catalog as files — `/<tool>/args.json` (write JSON args) → invoke →
-// `/<tool>/result.json` (read result). Real, behind the `ferrousgate` feature — hand-rolled MCP
-// JSON-RPC over reqwest (same wire shape as `agent-worker::FerrousgateClient::call_tool`). The
-// `Caller`'s `token` is forwarded as the per-request `Authorization: Bearer` — confused-deputy
-// stop: ferrousgate's per-caller `tools/call` authz check is what gates each invocation.
-#[cfg(feature = "ferrousgate")]
-pub use ferrousgate::FerrousgateResource;
-
-#[cfg(feature = "ferrousgate")]
-mod ferrousgate {
-
 // Artifacts: mount conduit's Plannotator-compatible artifact server as files.
-// Read-only browse over the catalog server's /v1/artifacts/* HTTP API.
-// Path tree:
-//   /projects                       — directory
-//   /projects/<project_id>           — directory (one per project)
-//   /artifacts                      — directory (top-level artifact listing)
-//   /artifacts/<artifact_id>         — JSON metadata of one artifact
-//   /artifacts/<artifact_id>/raw      — raw content (single version)
-//   /artifacts/<artifact_id>/versions — version listing
-//
-// Write path: /v1/artifacts/* POSTs (create_upload, upload_bytes, commit_upload).
-// agentvfs writes back via HTTP POST so any MCP client / shell pipeline can
-// publish artifacts by writing JSON into the upload staging path.
+// Read-mostly browse + staged publish over the catalog server's /v1/artifacts/* HTTP API.
+// Path tree (read):
+//   /capabilities                     — server capabilities JSON
+//   /projects                         — one dir per project
+//   /projects/<id>                    — project JSON
+//   /projects/<id>/artifacts          — artifact list for the project
+//   /artifacts/<id>                   — artifact JSON metadata
+//   /artifacts/<id>/raw               — entry content (raw bytes)
+//   /artifacts/<id>/versions          — version list JSON
+// Path tree (write, the Plannotator staged-upload idiom):
+//   write /uploads/<upload_id>/bytes/<index>  — stage one file (raw bytes; base64-wrapped here)
+//   write /uploads/<upload_id>/commit         — commit the upload (body = the commit JSON)
+//   write /uploads/new                        — create a staged upload (body = create-upload JSON);
+//                                               the reply JSON is returned on read of the same path
+// The Caller's token (e.g. $CONDUIT_SERVICE_TOKEN) is forwarded as `Authorization: Bearer`.
 #[cfg(feature = "artifacts")]
 pub use artifacts::ArtifactsResource;
 
@@ -1321,13 +1308,39 @@ mod artifacts {
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
+    /// Disk-backed staging dir for the create-upload reply — each `agentvfs run` is a
+    /// separate process, so the write→read idiom needs a shared, process-crossing store.
+    /// Keyed by a hash of the VPath; lives under $TMPDIR/agentvfs-artifacts/.
+    fn staging_path(key: &VPath) -> std::path::PathBuf {
+        let digest = sha256_hex_str(key.as_str());
+        std::env::temp_dir()
+            .join("agentvfs-artifacts")
+            .join(format!("{}.json", &digest[..16]))
+    }
+
+    fn sha256_hex_str(input: &str) -> String {
+        // FNV-1a is enough for a temp-file key (collision-safe for a workflow, not crypto).
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in input.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        format!("{h:016x}")
+    }
+
+    type HttpResult = std::result::Result<transport::http_types::Response, anyhow::Error>;
+
+    fn http() -> &'static transport::http_client::Client {
+        static C: std::sync::OnceLock<transport::http_client::Client> = std::sync::OnceLock::new();
+        C.get_or_init(transport::http_client::Client::new)
+    }
+
     /// Base URL of the conduit catalog server (e.g. `http://127.0.0.1:8181`).
-    /// Caller's bearer token (`CONDUIT_SERVICE_TOKEN`) is forwarded on every request.
+    /// Bearer token (`CONDUIT_SERVICE_TOKEN`) is forwarded on every request.
     pub struct ArtifactsResource {
         base: String,
         token: String,
-        /// Per-session caches: list of projects, list of artifacts per project,
-        /// per-artifact metadata. Each cache entry is invalidated by the TTL.
+        /// Short-TTL cache of JSON GETs: VPath -> (value, fetched_at).
         cache: Arc<Mutex<BTreeMap<VPath, (Value, std::time::Instant)>>>,
         ttl: std::time::Duration,
     }
@@ -1342,38 +1355,59 @@ mod artifacts {
                 ttl: std::time::Duration::from_secs(30),
             }
         }
-        /// Mount at `/artifacts` (catalog browse + raw read).
-        pub fn mount_at_artifacts(base: impl Into<String>, token: impl Into<String>) -> Self {
-            Self::new(base, token)
+
+        fn url(&self, path: &str) -> String {
+            format!("{}{}", self.base, path)
         }
-        /// Mount at `/projects` (project browse + artifact listing).
-        pub fn mount_at_projects(base: impl Into<String>, token: impl Into<String>) -> Self {
-            Self::new(base, token)
+
+        async fn send(&self, req: transport::http_client::RequestBuilder, what: &str) -> HttpResult {
+            let resp = req
+                .send()
+                .await
+                .with_context(|| format!("artifacts {what} request failed"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = String::from_utf8_lossy(&resp.stream_body()).to_string();
+                anyhow::bail!("artifacts {what} returned {}: {}", status.as_u16(), body.trim());
+            }
+            Ok(resp)
         }
 
         async fn get_json(&self, path: &str) -> Result<Value> {
-            let url = format!("{}{}", self.base, path);
-            let resp = transport::client::get(&url, &self.token).await
-                .with_context(|| format!("artifacts GET {url}"))?;
-            serde_json::from_slice(&resp).with_context(|| format!("artifacts parse {url}"))
-                .map_err(anyhow::Error::from)
-        }
-        async fn get_raw(&self, path: &str) -> Result<Bytes> {
-            let url = format!("{}{}", self.base, path);
-            transport::client::get(&url, &self.token).await
-                .with_context(|| format!("artifacts raw GET {url}"))
-                .map_err(anyhow::Error::from)
-        }
-        async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
-            let url = format!("{}{}", self.base, path);
-            let resp = transport::client::post(&url, &self.token, body).await
-                .with_context(|| format!("artifacts POST {url}"))?;
-            serde_json::from_slice(&resp).with_context(|| format!("artifacts parse POST {url}"))
-                .map_err(anyhow::Error::from)
+            let url = self.url(path);
+            let req = http().get(&url).header(
+                "authorization",
+                format!("Bearer {}", self.token),
+            );
+            let resp = self.send(req, &format!("GET {path}")).await?;
+            serde_json::from_slice(&resp.stream_body())
+                .with_context(|| format!("artifacts parse GET {path}"))
         }
 
-        async fn cached_get(&self, key: VPath, fetcher: impl std::future::Future<Output = Result<Value>>) -> Result<Value> {
-            // Cache lookup
+        async fn get_raw(&self, path: &str) -> Result<Bytes> {
+            let url = self.url(path);
+            let req = http().get(&url).header(
+                "authorization",
+                format!("Bearer {}", self.token),
+            );
+            let resp = self.send(req, &format!("GET {path}")).await?;
+            Ok(Bytes::from(resp.stream_body()))
+        }
+
+        async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
+            let url = self.url(path);
+            let payload = serde_json::to_vec(body).context("artifacts serialize body")?;
+            let req = http()
+                .post(&url)
+                .header("authorization", format!("Bearer {}", self.token))
+                .header("content-type", "application/json")
+                .body(payload);
+            let resp = self.send(req, &format!("POST {path}")).await?;
+            serde_json::from_slice(&resp.stream_body())
+                .with_context(|| format!("artifacts parse POST {path}"))
+        }
+
+        async fn cached_get(&self, key: VPath, path: &str) -> Result<Value> {
             {
                 let cache = self.cache.lock().await;
                 if let Some((v, ts)) = cache.get(&key) {
@@ -1382,11 +1416,39 @@ mod artifacts {
                     }
                 }
             }
-            // Fetch fresh
-            let v = fetcher.await?;
+            let v = self.get_json(path).await?;
             let mut cache = self.cache.lock().await;
             cache.insert(key, (v.clone(), std::time::Instant::now()));
             Ok(v)
+        }
+
+        async fn cached_list_projects(&self, key: VPath) -> Result<Vec<DirEntry>> {
+            let v = self.cached_get(key, "/v1/artifacts/projects").await?;
+            Ok(Self::project_dirs(&v))
+        }
+
+        fn project_dirs(v: &Value) -> Vec<DirEntry> {
+            v.get("projects")
+                .and_then(Value::as_array)
+                .map(|projects| {
+                    projects
+                        .iter()
+                        .filter_map(|p| p.get("id").and_then(Value::as_str))
+                        .map(|id| DirEntry { name: id.to_string(), kind: FileKind::Dir, size: None })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    /// Parse `/artifacts/<id>[/<sub>]` -> (id, Option<sub>).
+    fn artifact_parts<'a>(p: &'a str) -> Option<(&'a str, Option<&'a str>)> {
+        let rest = p.strip_prefix("/artifacts/")?;
+        match rest.split_once('/') {
+            Some((id, sub)) if !id.is_empty() && !sub.is_empty() => Some((id, Some(sub))),
+            Some(_) => None,
+            None if !rest.is_empty() => Some((rest, None)),
+            _ => None,
         }
     }
 
@@ -1394,321 +1456,6 @@ mod artifacts {
     impl Resource for ArtifactsResource {
         fn id(&self) -> &'static str {
             "artifacts"
-        }
-        fn caps(&self) -> Caps {
-            // Read + Write + Lookup. No real sub-tree enumeration (artifact IDs
-            // are content-addressed, not enumerable from the root).
-            Caps { read: true, write: true, lookup: true, ..Caps::none() }
-        }
-        fn snapshotable(&self) -> bool { false }
-
-        async fn list(&self, path: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
-            // /artifacts → list all artifacts (paginated)
-            // /artifacts/<project> → list that project's artifacts
-            // /projects → list projects
-            if path.is_root() {
-                return Ok(vec![
-                    DirEntry { name: "artifacts".into(), kind: FileKind::Dir, size: None },
-                    DirEntry { name: "projects".into(), kind: FileKind::Dir, size: None },
-                ]);
-            }
-            let p = path.as_str();
-            if p == "/artifacts" {
-                // List all projects (Plannotator shape — every artifact is in a project)
-                let v = self.cached_get(path.clone(), async {
-                    self.get_json("/v1/artifacts/projects").await
-                }).await?;
-                let projects = v.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
-                return Ok(projects.into_iter().filter_map(|proj| {
-                    proj.get("id").and_then(Value::as_str).map(|id| DirEntry {
-                        name: id.to_string(),
-                        kind: FileKind::Dir,
-                        size: None,
-                    })
-                }).collect());
-            }
-            if let Some(rest) = p.strip_prefix("/artifacts/") {
-                // /artifacts/<project_id> → list that project's artifacts
-                if !rest.contains('/') {
-                    let project_id = rest;
-                    let v = self.cached_get(path.clone(), async {
-                        let body = serde_json::json!({"projectId": project_id});
-                        self.post_json("/v1/artifacts/projects/<id>/artifacts", &body).await
-                            .or_else(|_| self.get_json("/v1/artifacts/projects").await)
-                    }).await?;
-                    let arts = v.get("artifacts").and_then(Value::as_array).cloned().unwrap_or_default();
-                    return Ok(arts.into_iter().filter_map(|a| {
-                        a.get("id").and_then(Value::as_str).map(|id| DirEntry {
-                            name: format!("{id}.json"),
-                            kind: FileKind::File,
-                            size: None,
-                        })
-                    }).collect());
-                }
-            }
-            if p == "/projects" {
-                let v = self.cached_get(path.clone(), async {
-                    self.get_json("/v1/artifacts/projects").await
-                }).await?;
-                let projects = v.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
-                return Ok(projects.into_iter().filter_map(|proj| {
-                    proj.get("id").and_then(Value::as_str).map(|id| DirEntry {
-                        name: id.to_string(),
-                        kind: FileKind::Dir,
-                        size: None,
-                    })
-                }).collect());
-            }
-            Ok(Vec::new())
-        }
-
-        async fn stat(&self, path: &VPath, _c: &Caller) -> Result<Metadata> {
-            // /artifacts/<id> → file (JSON metadata)
-            // /artifacts/<id>/raw → file (raw content)
-            // /artifacts/<id>/versions → file (version list)
-            let p = path.as_str();
-            if let Some(rest) = p.strip_prefix("/artifacts/") {
-                let parts: Vec<&str> = rest.splitn(2, '/').collect();
-                if parts.len() == 1 {
-                    // /artifacts/<id> → JSON metadata
-                    let v = self.cached_get(path.clone(), async {
-                        let body = serde_json::json!({"artifactId": parts[0]});
-                        self.post_json("/v1/artifacts/<id>", &body).await
-                    }).await?;
-                    return Ok(Metadata {
-                        path: path.clone(),
-                        kind: FileKind::File,
-                        size: None,
-                        modified: None,
-                        content_type: Some("application/json".into()),
-                    });
-                }
-                if parts[1] == "raw" {
-                    return Ok(Metadata {
-                        path: path.clone(),
-                        kind: FileKind::File,
-                        size: None,
-                        modified: None,
-                        content_type: Some("application/octet-stream".into()),
-                    });
-                }
-                if parts[1] == "versions" {
-                    return Ok(Metadata {
-                        path: path.clone(),
-                        kind: FileKind::File,
-                        size: None,
-                        modified: None,
-                        content_type: Some("application/json".into()),
-                    });
-                }
-            }
-            // Default: directory
-            Ok(Metadata {
-                path: path.clone(),
-                kind: FileKind::Dir,
-                size: None,
-                modified: None,
-                content_type: None,
-            })
-        }
-
-        async fn read(&self, path: &VPath, _c: &Caller) -> Result<Bytes> {
-            let p = path.as_str();
-            if p == "/projects" {
-                let v = self.get_json("/v1/artifacts/projects").await?;
-                return Ok(Bytes::from(serde_json::to_vec(&v).unwrap_or_default()));
-            }
-            if p == "/artifacts" {
-                let v = self.get_json("/v1/artifacts/projects").await?;
-                return Ok(Bytes::from(serde_json::to_vec(&v).unwrap_or_default()));
-            }
-            if let Some(rest) = p.strip_prefix("/artifacts/") {
-                let parts: Vec<&str> = rest.splitn(2, '/').collect();
-                if parts.len() == 1 {
-                    // /artifacts/<id> → JSON metadata
-                    let body = serde_json::json!({"artifactId": parts[0]});
-                    let v = self.post_json("/v1/artifacts/<id>", &body).await?;
-                    return Ok(Bytes::from(serde_json::to_vec_pretty(&v).unwrap_or_default()));
-                }
-                if parts[1] == "raw" {
-                    let body = serde_json::json!({"artifactId": parts[0]});
-                    let v = self.post_json("/v1/artifacts/<id>", &body).await?;
-                    let content = v.get("content").and_then(Value::as_str).unwrap_or("");
-                    return Ok(Bytes::from(content.to_string()));
-                }
-                if parts[1] == "versions" {
-                    let body = serde_json::json!({"artifactId": parts[0]});
-                    let v = self.post_json("/v1/artifacts/<id>/versions", &body).await?;
-                    return Ok(Bytes::from(serde_json::to_vec_pretty(&v).unwrap_or_default()));
-                }
-            }
-            // Default: return empty
-            Ok(Bytes::new())
-        }
-    }
-}
-
-    use super::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
-    use anyhow::Context;
-    use async_trait::async_trait;
-    use bytes::Bytes;
-    use serde::Deserialize;
-    use std::collections::HashMap;
-    use tokio::sync::Mutex;
-
-    const USER_AGENT: &str = "agentvfs/0.1 (+https://tasmanian.cloud)";
-
-    /// Mount the ferrousgate MCP tool catalogue as a subtree:
-    /// - `/`                          — list tools (one dir per tool, named after MCP `tool.name`)
-    /// - `/<tool>`                    — `args.json` + (after a write) `result.json`
-    /// - `write(/<tool>/args.json)`   — POST `tools/call` with the JSON, stash the result
-    /// - `read(/<tool>/result.json)`  — return the stashed result of the most recent write
-    ///
-    /// Stateful by necessity (write → invoke → read pattern): an internal `Mutex<HashMap<tool_name,
-    /// result>>` holds the most-recent result per tool. For concurrent invocations of the same tool
-    /// from one workspace, serialise by writing under distinct paths (e.g. `/<tool>/<run_id>/args.json`
-    /// — TODO; v1 keys only on `<tool>`).
-    pub struct FerrousgateResource {
-        http: reqwest::Client,
-        /// `{gate_url}/mcp` is the JSON-RPC endpoint (streamable-HTTP transport).
-        gate_url: String,
-        /// Most recent `tools/call` result per tool name. Wiped per write.
-        inflight: Mutex<HashMap<String, serde_json::Value>>,
-    }
-
-    impl FerrousgateResource {
-        pub fn new(gate_url: impl Into<String>) -> Result<Self> {
-            let http = reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .build()
-                .context("building reqwest client for ferrousgate")?;
-            Ok(Self {
-                http,
-                gate_url: gate_url.into(),
-                inflight: Mutex::new(HashMap::new()),
-            })
-        }
-
-        fn mcp_url(&self) -> String {
-            format!("{}/mcp", self.gate_url.trim_end_matches('/'))
-        }
-
-        /// MCP `tools/list` → the available tool names. Auth = the Caller's bearer if provided
-        /// (ferrousgate filters `tools/list` per-caller via SpiceDB `lookup_resources`); without a
-        /// token, returns the public set (likely empty in production).
-        async fn list_tools(&self, caller: &Caller) -> Result<Vec<String>> {
-            let body = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/list",
-                "params": {},
-            });
-            let resp = self
-                .bearer(self.http.post(self.mcp_url()), caller)
-                .json(&body)
-                .send()
-                .await
-                .with_context(|| format!("POST {} (tools/list)", self.mcp_url()))?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!("ferrousgate {status} on tools/list: {}", text.trim());
-            }
-            let v: serde_json::Value = serde_json::from_str(&text).with_context(|| {
-                format!(
-                    "parsing tools/list response: {}",
-                    text.chars().take(200).collect::<String>()
-                )
-            })?;
-            if let Some(e) = v.get("error") {
-                anyhow::bail!("MCP error on tools/list: {e}");
-            }
-            let tools = v
-                .pointer("/result/tools")
-                .and_then(|t| t.as_array())
-                .cloned()
-                .unwrap_or_default();
-            Ok(tools
-                .into_iter()
-                .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(str::to_owned))
-                .collect())
-        }
-
-        /// MCP `tools/call` → return the `result` envelope.
-        async fn call_tool(
-            &self,
-            tool: &str,
-            args: serde_json::Value,
-            caller: &Caller,
-        ) -> Result<serde_json::Value> {
-            let body = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(1),
-                "method": "tools/call",
-                "params": { "name": tool, "arguments": args },
-            });
-            let resp = self
-                .bearer(self.http.post(self.mcp_url()), caller)
-                .json(&body)
-                .send()
-                .await
-                .with_context(|| format!("POST {} (tools/call {tool})", self.mcp_url()))?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if status.as_u16() == 401 {
-                anyhow::bail!("ferrousgate 401 on {tool}: caller token rejected or revoked");
-            }
-            if status.as_u16() == 403 {
-                anyhow::bail!("ferrousgate 403 on {tool}: caller not authorised");
-            }
-            if !status.is_success() {
-                anyhow::bail!("ferrousgate {status} on {tool}: {}", text.trim());
-            }
-            let v: serde_json::Value = serde_json::from_str(&text)
-                .with_context(|| format!("parsing tools/call response for {tool}"))?;
-            if let Some(e) = v.get("error") {
-                anyhow::bail!("MCP error on {tool}: {e}");
-            }
-            Ok(v.get("result").cloned().unwrap_or(v))
-        }
-
-        fn bearer(&self, req: reqwest::RequestBuilder, caller: &Caller) -> reqwest::RequestBuilder {
-            match caller.token.as_deref().filter(|t| !t.is_empty()) {
-                Some(t) => req.bearer_auth(t),
-                None => req,
-            }
-        }
-    }
-
-    /// Classify a path under the mount: the root, a `/<tool>` dir, a `/<tool>/{args,result}.json`
-    /// file (the only files a tool dir holds), or anything else.
-    enum Parsed<'a> {
-        Root,
-        ToolDir,
-        ToolFile(&'a str, &'a str), // (tool, "args.json" | "result.json")
-        Other,
-    }
-    fn parse(p: &VPath) -> Parsed<'_> {
-        let parts: Vec<&str> = p
-            .as_str()
-            .trim_start_matches('/')
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .collect();
-        match *parts.as_slice() {
-            [] => Parsed::Root,
-            [_] => Parsed::ToolDir,
-            [tool, file] if file == "args.json" || file == "result.json" => {
-                Parsed::ToolFile(tool, file)
-            }
-            _ => Parsed::Other,
-        }
-    }
-
-    #[async_trait]
-    impl Resource for FerrousgateResource {
-        fn id(&self) -> &'static str {
-            "tools"
         }
         fn caps(&self) -> Caps {
             Caps {
@@ -1720,111 +1467,256 @@ mod artifacts {
                 rename: false,
             }
         }
-
-        async fn stat(&self, p: &VPath, c: &Caller) -> Result<Metadata> {
-            match parse(p) {
-                Parsed::Root | Parsed::ToolDir => Ok(Metadata {
-                    path: p.clone(),
-                    kind: FileKind::Dir,
-                    size: None,
-                    modified: None,
-                    content_type: None,
-                }),
-                Parsed::ToolFile(_, _) => {
-                    let _ = c; // (tool existence check would require a tools/list — skipped; v1 trusts the path)
-                    Ok(Metadata {
-                        path: p.clone(),
-                        kind: FileKind::File,
-                        size: None,
-                        modified: None,
-                        content_type: Some("application/json".into()),
-                    })
-                }
-                Parsed::Other => anyhow::bail!(
-                    "{}: not a tool path (expected /<tool> or /<tool>/{{args,result}}.json)",
-                    p.as_str()
-                ),
-            }
+        fn snapshotable(&self) -> bool {
+            false
         }
 
-        async fn list(&self, p: &VPath, c: &Caller) -> Result<Vec<DirEntry>> {
-            match parse(p) {
-                Parsed::Root => {
-                    let names = self.list_tools(c).await?;
-                    Ok(names
-                        .into_iter()
-                        .map(|n| DirEntry {
-                            name: n,
-                            kind: FileKind::Dir,
-                            size: None,
-                        })
-                        .collect())
-                }
-                Parsed::ToolDir => Ok(vec![
-                    DirEntry {
-                        name: "args.json".into(),
-                        kind: FileKind::File,
-                        size: None,
-                    },
-                    DirEntry {
-                        name: "result.json".into(),
-                        kind: FileKind::File,
-                        size: None,
-                    },
-                ]),
-                _ => anyhow::bail!("{}: not a directory", p.as_str()),
+        async fn list(&self, path: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
+            let p = path.as_str();
+            if path.is_root() {
+                return Ok(vec![
+                    DirEntry { name: "capabilities".into(), kind: FileKind::File, size: None },
+                    DirEntry { name: "artifacts".into(), kind: FileKind::Dir, size: None },
+                    DirEntry { name: "projects".into(), kind: FileKind::Dir, size: None },
+                    DirEntry { name: "uploads".into(), kind: FileKind::Dir, size: None },
+                ]);
             }
+            if p == "/projects" {
+                return self.cached_list_projects(path.clone()).await;
+            }
+            if let Some(rest) = p.strip_prefix("/projects/") {
+                let (id, sub) = match rest.split_once('/') {
+                    Some((id, sub)) => (id, Some(sub)),
+                    None => (rest, None),
+                };
+                return match sub {
+                    None => Ok(vec![DirEntry {
+                        name: "artifacts".into(),
+                        kind: FileKind::Dir,
+                        size: None,
+                    }]),
+                    Some("artifacts") => {
+                        let v = self
+                            .cached_get(path.clone(), &format!("/v1/artifacts/projects/{id}/artifacts"))
+                            .await?;
+                        let arts = v
+                            .get("artifacts")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        Ok(arts
+                            .into_iter()
+                            .filter_map(|a| {
+                                let id = a.get("id").and_then(Value::as_str)?.to_string();
+                                let name = if id.ends_with(".json") { id } else { format!("{id}.json") };
+                                Some(DirEntry { name, kind: FileKind::File, size: None })
+                            })
+                            .collect())
+                    }
+                    Some(_) => Ok(Vec::new()),
+                };
+            }
+            if p == "/artifacts" {
+                // Same listing as /projects (every artifact lives in a project).
+                return self.cached_list_projects(path.clone()).await;
+            }
+            if let Some((id, sub)) = artifact_parts(p) {
+                return match sub {
+                    None => Ok(vec![
+                        DirEntry { name: "raw".into(), kind: FileKind::File, size: None },
+                        DirEntry { name: "versions".into(), kind: FileKind::File, size: None },
+                    ]),
+                    Some(s) if s == "raw" || s == "versions" => {
+                        Ok(vec![]) // leaf files
+                    }
+                    Some(_) => Ok(Vec::new()),
+                }
+                .map(|_| {
+                    if sub.is_none() {
+                        vec![
+                            DirEntry { name: "raw".into(), kind: FileKind::File, size: None },
+                            DirEntry { name: "versions".into(), kind: FileKind::File, size: None },
+                        ]
+                    } else {
+                        Vec::new()
+                    }
+                });
+            }
+            Ok(Vec::new())
         }
 
-        async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
-            match parse(p) {
-                Parsed::ToolFile(tool, "result.json") => {
-                    let map = self.inflight.lock().await;
-                    let v = map.get(tool).cloned().unwrap_or(serde_json::Value::Null);
-                    let s = serde_json::to_string_pretty(&v).unwrap_or_default();
-                    Ok(Bytes::from(s + "\n"))
-                }
-                Parsed::ToolFile(_, "args.json") => Ok(Bytes::from_static(b"{}\n")),
-                _ => anyhow::bail!("{}: not a regular file (read /<tool>/result.json after writing /<tool>/args.json)", p.as_str()),
-            }
-        }
-
-        async fn write(&self, p: &VPath, data: Bytes, c: &Caller) -> Result<()> {
-            let Parsed::ToolFile(tool, "args.json") = parse(p) else {
-                anyhow::bail!("{}: write the tool args to /<tool>/args.json (the rest of the tree is read-only)", p.as_str());
+        async fn stat(&self, path: &VPath, _c: &Caller) -> Result<Metadata> {
+            let p = path.as_str();
+            let file = |ct: &str| Metadata {
+                path: path.clone(),
+                kind: FileKind::File,
+                size: None,
+                modified: None,
+                content_type: Some(ct.into()),
             };
-            let args: serde_json::Value = if data.is_empty() {
-                serde_json::Value::Object(serde_json::Map::new())
-            } else {
-                serde_json::from_slice(&data)
-                    .with_context(|| format!("parsing {} as JSON args for {}", p.as_str(), tool))?
+            let dir = || Metadata {
+                path: path.clone(),
+                kind: FileKind::Dir,
+                size: None,
+                modified: None,
+                content_type: None,
             };
-            let result = self.call_tool(tool, args, c).await?;
-            let mut map = self.inflight.lock().await;
-            map.insert(tool.to_owned(), result);
-            Ok(())
+            if p == "/capabilities" {
+                return Ok(file("application/json"));
+            }
+            if let Some((id, sub)) = artifact_parts(p) {
+                return Ok(match sub {
+                    None => file("application/json"),
+                    Some("raw") => file("application/octet-stream"),
+                    Some("versions") => file("application/json"),
+                    Some(_) => return Ok(dir()),
+                });
+            }
+            Ok(dir())
         }
-        async fn mkdir(&self, p: &VPath, _c: &Caller) -> Result<()> {
-            anyhow::bail!("{}: tool catalog has no mkdir — tools are discovered from ferrousgate's tools/list", p.as_str())
+
+        async fn read(&self, path: &VPath, _c: &Caller) -> Result<Bytes> {
+            let p = path.as_str();
+            let json_bytes = |v: &Value| {
+                Bytes::from(serde_json::to_vec_pretty(v).unwrap_or_default())
+            };
+            if p == "/capabilities" {
+                let v = self.get_json("/v1/artifacts/capabilities").await?;
+                return Ok(json_bytes(&v));
+            }
+            if p == "/projects" || p == "/artifacts" {
+                let v = self.get_json("/v1/artifacts/projects").await?;
+                return Ok(json_bytes(&v));
+            }
+            if let Some(rest) = p.strip_prefix("/projects/") {
+                let (id, sub) = rest.split_once('/').unwrap_or((rest, ""));
+                if sub.is_empty() {
+                    let v = self
+                        .cached_get(path.clone(), &format!("/v1/artifacts/projects/{id}"))
+                        .await?;
+                    return Ok(json_bytes(&v));
+                }
+                if sub == "artifacts" {
+                    let v = self
+                        .cached_get(path.clone(), &format!("/v1/artifacts/projects/{id}/artifacts"))
+                        .await?;
+                    return Ok(json_bytes(&v));
+                }
+            }
+            if let Some((id, sub)) = artifact_parts(p) {
+                return match sub {
+                    None => {
+                        let v = self
+                            .cached_get(path.clone(), &format!("/v1/artifacts/{id}"))
+                            .await?;
+                        Ok(json_bytes(&v))
+                    }
+                    Some("raw") => self.get_raw(&format!("/v1/artifacts/{id}/raw")).await,
+                    Some("versions") => {
+                        let v = self
+                            .cached_get(path.clone(), &format!("/v1/artifacts/{id}/versions"))
+                            .await?;
+                        Ok(json_bytes(&v))
+                    }
+                    Some(_) => Ok(Bytes::new()),
+                };
+            }
+            if let Some(rest) = p.strip_prefix("/uploads/") {
+                let (id, sub) = rest.split_once('/').unwrap_or((rest, ""));
+                if sub.is_empty() {
+                    if id == "new" {
+                        // The create-upload reply persisted by write(/uploads/new) —
+                        // disk-backed because write and read are usually different processes.
+                        let sp = staging_path(path);
+                        let raw = std::fs::read(&sp).map_err(|_| {
+                            anyhow::anyhow!("no staged upload here yet — write the create-upload JSON to /uploads/new first")
+                        })?;
+                        let v: Value = serde_json::from_slice(&raw).context("parse staged-upload reply")?;
+                        return Ok(json_bytes(&v));
+                    }
+                    anyhow::bail!("unknown staged upload `{id}` — ids come from the create-upload reply");
+                }
+            }
+            Ok(Bytes::new())
         }
-        async fn remove(&self, p: &VPath, _r: bool, _c: &Caller) -> Result<()> {
-            anyhow::bail!(
-                "{}: tool catalog has no remove — manage gated tools via ferrousgate / SpiceDB",
-                p.as_str()
-            )
+
+        async fn write(&self, path: &VPath, data: Bytes, _c: &Caller) -> Result<()> {
+            let p = path.as_str();
+            // write /uploads/new — body is the create-upload JSON; reply JSON is cached so a
+            // subsequent read of the same path returns the staged upload (with its id + URLs).
+            if p == "/uploads/new" {
+                let body: Value = serde_json::from_slice(&data).context("parse create-upload JSON")?;
+                let v = self.post_json("/v1/artifacts/uploads", &body).await?;
+                // Persist the reply so the read half of the write→read idiom can happen in a
+                // different process (each `agentvfs run` is a fresh process).
+                let sp = staging_path(path);
+                if let Some(parent) = sp.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(&sp, serde_json::to_vec_pretty(&v).unwrap_or_default())
+                    .context("persist staged-upload reply")?;
+                let mut cache = self.cache.lock().await;
+                cache.insert(path.clone(), (v, std::time::Instant::now()));
+                return Ok(());
+            }
+            if let Some(rest) = p.strip_prefix("/uploads/") {
+                let (id, sub) = rest
+                    .split_once('/')
+                    .context("expected /uploads/<id>/bytes/<index> or /uploads/<id>/commit")?;
+                if let Some(index) = sub.strip_prefix("bytes/") {
+                    let index: usize = index.parse().context("bad bytes index")?;
+                    let mut body = BTreeMap::new();
+                    body.insert(
+                        "data",
+                        base64_encode(&data),
+                    );
+                    let json = serde_json::json!({ "data": body.remove("data") });
+                    self.post_json(&format!("/v1/artifacts/uploads/{id}/bytes/{index}"), &json)
+                        .await?;
+                    return Ok(());
+                }
+                if sub == "commit" {
+                    let body: Value = serde_json::from_slice(&data)
+                        .with_context(|| "parse commit JSON (expected {uploadId: ...} or full commit spec)".to_string())
+                        .unwrap_or(serde_json::json!({ "uploadId": id }));
+                    self.post_json(&format!("/v1/artifacts/uploads/{id}/commit"), &body)
+                        .await?;
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("artifacts: read-only path `{p}` — writes belong under /uploads/")
         }
-        async fn rename(&self, from: &VPath, _to: &VPath, _c: &Caller) -> Result<()> {
-            anyhow::bail!("{}: tool catalog has no rename", from.as_str())
+
+        async fn mkdir(&self, _path: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("artifacts: mkdir is not supported")
+        }
+
+        async fn remove(&self, _path: &VPath, _recursive: bool, _c: &Caller) -> Result<()> {
+            anyhow::bail!("artifacts: remove is not supported")
+        }
+
+        async fn rename(&self, _from: &VPath, _to: &VPath, _c: &Caller) -> Result<()> {
+            anyhow::bail!("artifacts: rename is not supported")
         }
     }
 
-    /// Permissive shape we'd ideally deserialise the `tools/list` response into; kept inline for now.
-    #[derive(Debug, Deserialize)]
-    #[allow(dead_code)] // for future typed access — current code reads via Value pointers
-    struct ToolInfo {
-        name: String,
-        #[serde(default)]
-        description: Option<String>,
+    /// Minimal RFC 4648 base64 (standard alphabet, padded) — no external dep, small inputs.
+    fn base64_encode(data: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+        for chunk in data.chunks(3) {
+            let b = [
+                chunk[0],
+                chunk.get(1).copied().unwrap_or(0),
+                chunk.get(2).copied().unwrap_or(0),
+            ];
+            let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
+            out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+            out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+            out.push(if chunk.len() > 1 { ALPHABET[(n >> 6) as usize & 63] as char } else { '=' });
+            out.push(if chunk.len() > 2 { ALPHABET[n as usize & 63] as char } else { '=' });
+        }
+        out
     }
 }
 
