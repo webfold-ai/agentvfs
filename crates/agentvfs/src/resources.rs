@@ -12,7 +12,9 @@
 //!   (confused-deputy stop — query as the caller, not as the worker).
 //! - feature-gated substrate-direct backends — [`SangdbResource`] (`sangdb` — the unified multi-store
 //!   substrate, formerly `kleis`/`sangorm`; the agent's `cat /store/postgres://…/agent_sessions/<t>.json`
-//!   is bytes from sangdb itself, no HTTP hop).
+//!   is bytes from sangdb itself, no HTTP hop), [`SangdbCoreResource`] (`sangdb-core` — the chunk/object
+//!   layer the canonical store is too thin to host: S3-compatible storage via `hashtrinity::sync::s3::S3`,
+//!   native MQTT v3.1.1, read-only Garage `db.sqlite`).
 
 use crate::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
 use async_trait::async_trait;
@@ -1889,3 +1891,8 @@ mod tests {
 mod sangdb_resource;
 #[cfg(feature = "sangdb")]
 pub use sangdb_resource::{SangdbResource, sangdb_store};
+
+#[cfg(feature = "sangdb")]
+mod sangdb_core_resource;
+#[cfg(feature = "sangdb")]
+pub use sangdb_core_resource::{SangdbCoreResource, chunk_store as sangdb_chunk_store};
