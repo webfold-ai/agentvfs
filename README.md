@@ -49,11 +49,31 @@ cargo clippy --workspace --all-targets
 | `GitHubResource` | `github` | a GitHub repo's tree as files — read-only. Mount: `github:<owner>/<repo>[@<ref>]` (omit `@<ref>` for the default branch); auth via `$GITHUB_TOKEN` (5000 req/hr vs 60). `cat /gh/README.md`, `ls /gh/src`, etc. | **real** (built on the GitHub REST `/repos/{owner}/{repo}/contents/{path}` endpoint; auto-handles file vs directory; bytes via `download_url` so binary + >1 MB files work) |
 | `LakehouseResource` | `lakehouse` | the **Iceberg lakehouse** via **Spice** — `/<namespace>/<table>` tree (`/` lists namespaces from `information_schema.schemata`, `/<ns>` lists tables in it, `cat /<ns>/<table>` runs `SELECT * FROM "<ns>"."<table>"` and emits NDJSON — one JSON row per line, so `… \| jq .title` just works). Read-only; the `.parquet`/`.json` extension is cosmetic. Mount: `lakehouse:<spice-url>` (e.g. `lakehouse:http://spiced:8090`). The `Caller`'s `token` is forwarded as per-request `Authorization: Bearer` for the ferrousgate-fronted deployment (confused-deputy stop). | **real** (large-result streaming is TODO; writes belong on the `IcebergSink` path, not here) |
 | `MemResource` | `mem` | the **`mem`** memory layer as files — `/mem/<scope>/facts`, `/mem/<scope>/episodes/<id>.json` | stub — TODO: hit `mem-server`; Caller-scoped via ferrousgate |
+| `ClaudeResource`, `CodexResource` | `local_sessions` (also pulled in by `mem`) | local session JSONL from `~/.claude/projects/**/*.jsonl` and `~/.codex/sessions/**/rollout-*.jsonl` | **real** (read-only, no upload or network request; no dependency on `bedrock` — build/test with `--features local_sessions` alone if the `mem` feature's `bedrock` dep is unbuildable, see Status below) |
 | `FerrousgateResource` | `ferrousgate` | the **MCP tool catalog** as files — `ls /tools` lists the available tools (`tools/list`); for each `<tool>`, `args.json` + `result.json` — **write JSON to `/<tool>/args.json` → ferrousgate invokes `tools/call` → read the result via `/<tool>/result.json`**. The `Caller`'s token forwards as the per-request `Authorization: Bearer` — ferrousgate's per-caller authz is the gate (confused-deputy stop). Mount: `ferrousgate:<gate-url>` (e.g. `ferrousgate:http://ferrousgate:4999`). | **real** (hand-rolled MCP JSON-RPC over reqwest — same wire shape as `agent-worker::FerrousgateClient::call_tool`; stateful by necessity per the write-then-read idiom — internal `Mutex<HashMap<tool, result>>` keyed on tool name; concurrent invocations of the same tool from one workspace serialise via the map — for distinct runs, use distinct workspace mounts) |
 
 The long tail (GDrive/GDocs/Sheets/Slack/Discord/Telegram/Email/Notion/Linear/Trello/Mongo/Redis/SSH — Mirage's full catalog) is further TODO, each its own optional feature. **Auth invariant:** any resource that touches tenant data goes through `ferrousgate` carrying the `Caller` — same confused-deputy concern as `context-primer`; the bare `Ram`/`Disk` resources are per-run scratch and ignore it.
 
 ## How it fits the platform
+
+### Local agent sessions
+
+With the `local_sessions` feature enabled (bundled into `mem`, but standalone and dependency-free
+on its own), mount `claude` and `codex` at `/claude` and `/codex`:
+
+```bash
+cargo run -p agentvfs-cli --features local_sessions -- --mount /claude=claude run 'ls /claude/sessions'
+cargo run -p agentvfs-cli --features local_sessions -- --mount /codex=codex run 'ls /codex/sessions/2026/09/27'
+```
+
+The directory layout mirrors the directory beneath each session root. A session file such as
+`~/.codex/sessions/2026/09/27/rollout-example.jsonl` appears at
+`/codex/sessions/2026/09/27/rollout-example/`. Each session directory contains `raw.jsonl`,
+`messages.jsonl`, `tool_use.jsonl`, and `thinking.jsonl`. The parsed views contain one JSON object
+per line. For example, use `cat /codex/sessions/2026/09/27/rollout-example/messages.jsonl` or
+`grep function_call /codex/sessions/2026/09/27/rollout-example/tool_use.jsonl`. The views are generated
+from the local source file when read; malformed or unrelated records are skipped. Session content,
+including thinking and tool arguments, stays on the local machine.
 
 `agentvfs` is the layer **between the agents and everything they touch**: instead of giving Hermes-on-Temporal (or Claude Code) eight MCP tools + a SQL endpoint + raw S3, give it one workspace where `/work` (scratch), `/s3` (RustFS), `/lake` (the Iceberg lakehouse), `/github`, `/mem`, `/tools` (the ferrousgate tool catalog) are all mounted, and it just `cat`/`grep`/`cp`/`jq`s.
 
@@ -65,7 +85,7 @@ The long tail (GDrive/GDocs/Sheets/Slack/Discord/Telegram/Email/Notion/Linear/Tr
 ## Status / caveats
 
 - **Skeleton.** Real-and-tested: the `Workspace` (mount table, path resolution, `execute`), `RamResource`, `DiskResource`, the pipeline interpreter (pipes, one trailing redirect, globs, basic quoting), the builtins (`cat`, `ls`, `echo`, `grep` (substring, no regex yet), `wc`, `head`, `cp`), the command-override *registry* (and v1 applies it from the first path-ish arg's `(resource, ext)`). TODO: the remote resources; snapshot/restore (needs the `tar` dep); FUSE (`fuser`); MCP (`rmcp`); more builtins (`mv`/`rm`/`mkdir`/`find`/`tail`/`cut`/`sort`/`uniq`/`jq`-ish/`sed`-ish); regex `grep`; a workspace-config TOML (v1 uses `--mount` flags); the long-tail resource catalog; agent-framework adapters (rig/swiftide, OpenAI Agents SDK, etc.).
-- Not `cargo build`/`clippy`-checked in this environment (no crate-tarball network) — `cargo metadata --no-deps` resolves; run `cargo test -p agentvfs && cargo clippy --workspace --all-targets` locally. Written to the workspace lints (no `unwrap`/`panic!`/`println!`/`dbg!` in non-test code).
+- `cargo build`/`test`/`clippy -p agentvfs --all-targets -- -D warnings` pass for the `local_sessions` feature (14/14 tests green). **`--features mem` currently fails to build** — not from anything in this crate, but from its `dep:bedrock` requirement: `bedrock` is an unpinned `git` dependency (`github.com/Ptyktos/bedrock`) that is mid-deprecation in favour of `biota`/`sangdb` upstream, and its current default branch has ~34 type errors in `crud.rs` unrelated to agentvfs. `local_sessions` (the sub-feature that actually gates `ClaudeResource`/`CodexResource`) has zero `bedrock` dependency and builds/tests clean on its own — use `--features local_sessions` until `bedrock` is repointed or fixed upstream. Written to the workspace lints (no `unwrap`/`panic!`/`println!`/`dbg!` in non-test code).
 - v1 bash is a *small subset* on purpose (pipelines + one redirect + globs + quoting — no subshells/control-flow/env-vars/substitution) — that corpus is exactly what LLMs over-reach with; predictability first.
 
 Apache-2.0.

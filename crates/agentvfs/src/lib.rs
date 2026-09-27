@@ -335,10 +335,7 @@ impl Workspace {
         let mut builder = tar::Builder::new(into);
         let mut stats = SnapshotStats::default();
         for mp in self.mountpoints() {
-            let snapshotable = self
-                .resolve(&mp)
-                .map(|(r, _)| r.snapshotable())
-                .unwrap_or(false);
+            let snapshotable = self.resolve(&mp).is_ok_and(|(r, _)| r.snapshotable());
             if !snapshotable {
                 stats.mounts_skipped += 1;
                 continue;
