@@ -10,6 +10,9 @@
 //!   `mem-server`'s `/list` + `/get`), `FerrousgateResource` (`ferrousgate` — the MCP tool catalog as
 //!   files: write args, read results). Tenant-data resources forward the `Caller` to ferrousgate
 //!   (confused-deputy stop — query as the caller, not as the worker).
+//! - feature-gated substrate-direct backends — [`SangdbResource`] (`sangdb` — the unified multi-store
+//!   substrate, formerly `kleis`/`sangorm`; the agent's `cat /store/postgres://…/agent_sessions/<t>.json`
+//!   is bytes from sangdb itself, no HTTP hop).
 
 use crate::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
 use async_trait::async_trait;
@@ -1288,6 +1291,261 @@ pub use ferrousgate::FerrousgateResource;
 
 #[cfg(feature = "ferrousgate")]
 mod ferrousgate {
+
+// Artifacts: mount conduit's Plannotator-compatible artifact server as files.
+// Read-only browse over the catalog server's /v1/artifacts/* HTTP API.
+// Path tree:
+//   /projects                       — directory
+//   /projects/<project_id>           — directory (one per project)
+//   /artifacts                      — directory (top-level artifact listing)
+//   /artifacts/<artifact_id>         — JSON metadata of one artifact
+//   /artifacts/<artifact_id>/raw      — raw content (single version)
+//   /artifacts/<artifact_id>/versions — version listing
+//
+// Write path: /v1/artifacts/* POSTs (create_upload, upload_bytes, commit_upload).
+// agentvfs writes back via HTTP POST so any MCP client / shell pipeline can
+// publish artifacts by writing JSON into the upload staging path.
+#[cfg(feature = "artifacts")]
+pub use artifacts::ArtifactsResource;
+
+#[cfg(feature = "artifacts")]
+mod artifacts {
+    use super::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
+    use anyhow::Context;
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    /// Base URL of the conduit catalog server (e.g. `http://127.0.0.1:8181`).
+    /// Caller's bearer token (`CONDUIT_SERVICE_TOKEN`) is forwarded on every request.
+    pub struct ArtifactsResource {
+        base: String,
+        token: String,
+        /// Per-session caches: list of projects, list of artifacts per project,
+        /// per-artifact metadata. Each cache entry is invalidated by the TTL.
+        cache: Arc<Mutex<BTreeMap<VPath, (Value, std::time::Instant)>>>,
+        ttl: std::time::Duration,
+    }
+
+    impl ArtifactsResource {
+        /// Connect to `base` (e.g. `http://127.0.0.1:8181`) with bearer `token`.
+        pub fn new(base: impl Into<String>, token: impl Into<String>) -> Self {
+            Self {
+                base: base.into().trim_end_matches('/').to_string(),
+                token: token.into(),
+                cache: Arc::new(Mutex::new(BTreeMap::new())),
+                ttl: std::time::Duration::from_secs(30),
+            }
+        }
+        /// Mount at `/artifacts` (catalog browse + raw read).
+        pub fn mount_at_artifacts(base: impl Into<String>, token: impl Into<String>) -> Self {
+            Self::new(base, token)
+        }
+        /// Mount at `/projects` (project browse + artifact listing).
+        pub fn mount_at_projects(base: impl Into<String>, token: impl Into<String>) -> Self {
+            Self::new(base, token)
+        }
+
+        async fn get_json(&self, path: &str) -> Result<Value> {
+            let url = format!("{}{}", self.base, path);
+            let resp = transport::client::get(&url, &self.token).await
+                .with_context(|| format!("artifacts GET {url}"))?;
+            serde_json::from_slice(&resp).with_context(|| format!("artifacts parse {url}"))
+                .map_err(anyhow::Error::from)
+        }
+        async fn get_raw(&self, path: &str) -> Result<Bytes> {
+            let url = format!("{}{}", self.base, path);
+            transport::client::get(&url, &self.token).await
+                .with_context(|| format!("artifacts raw GET {url}"))
+                .map_err(anyhow::Error::from)
+        }
+        async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
+            let url = format!("{}{}", self.base, path);
+            let resp = transport::client::post(&url, &self.token, body).await
+                .with_context(|| format!("artifacts POST {url}"))?;
+            serde_json::from_slice(&resp).with_context(|| format!("artifacts parse POST {url}"))
+                .map_err(anyhow::Error::from)
+        }
+
+        async fn cached_get(&self, key: VPath, fetcher: impl std::future::Future<Output = Result<Value>>) -> Result<Value> {
+            // Cache lookup
+            {
+                let cache = self.cache.lock().await;
+                if let Some((v, ts)) = cache.get(&key) {
+                    if ts.elapsed() < self.ttl {
+                        return Ok(v.clone());
+                    }
+                }
+            }
+            // Fetch fresh
+            let v = fetcher.await?;
+            let mut cache = self.cache.lock().await;
+            cache.insert(key, (v.clone(), std::time::Instant::now()));
+            Ok(v)
+        }
+    }
+
+    #[async_trait]
+    impl Resource for ArtifactsResource {
+        fn id(&self) -> &'static str {
+            "artifacts"
+        }
+        fn caps(&self) -> Caps {
+            // Read + Write + Lookup. No real sub-tree enumeration (artifact IDs
+            // are content-addressed, not enumerable from the root).
+            Caps { read: true, write: true, lookup: true, ..Caps::none() }
+        }
+        fn snapshotable(&self) -> bool { false }
+
+        async fn list(&self, path: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
+            // /artifacts → list all artifacts (paginated)
+            // /artifacts/<project> → list that project's artifacts
+            // /projects → list projects
+            if path.is_root() {
+                return Ok(vec![
+                    DirEntry { name: "artifacts".into(), kind: FileKind::Dir, size: None },
+                    DirEntry { name: "projects".into(), kind: FileKind::Dir, size: None },
+                ]);
+            }
+            let p = path.as_str();
+            if p == "/artifacts" {
+                // List all projects (Plannotator shape — every artifact is in a project)
+                let v = self.cached_get(path.clone(), async {
+                    self.get_json("/v1/artifacts/projects").await
+                }).await?;
+                let projects = v.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
+                return Ok(projects.into_iter().filter_map(|proj| {
+                    proj.get("id").and_then(Value::as_str).map(|id| DirEntry {
+                        name: id.to_string(),
+                        kind: FileKind::Dir,
+                        size: None,
+                    })
+                }).collect());
+            }
+            if let Some(rest) = p.strip_prefix("/artifacts/") {
+                // /artifacts/<project_id> → list that project's artifacts
+                if !rest.contains('/') {
+                    let project_id = rest;
+                    let v = self.cached_get(path.clone(), async {
+                        let body = serde_json::json!({"projectId": project_id});
+                        self.post_json("/v1/artifacts/projects/<id>/artifacts", &body).await
+                            .or_else(|_| self.get_json("/v1/artifacts/projects").await)
+                    }).await?;
+                    let arts = v.get("artifacts").and_then(Value::as_array).cloned().unwrap_or_default();
+                    return Ok(arts.into_iter().filter_map(|a| {
+                        a.get("id").and_then(Value::as_str).map(|id| DirEntry {
+                            name: format!("{id}.json"),
+                            kind: FileKind::File,
+                            size: None,
+                        })
+                    }).collect());
+                }
+            }
+            if p == "/projects" {
+                let v = self.cached_get(path.clone(), async {
+                    self.get_json("/v1/artifacts/projects").await
+                }).await?;
+                let projects = v.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
+                return Ok(projects.into_iter().filter_map(|proj| {
+                    proj.get("id").and_then(Value::as_str).map(|id| DirEntry {
+                        name: id.to_string(),
+                        kind: FileKind::Dir,
+                        size: None,
+                    })
+                }).collect());
+            }
+            Ok(Vec::new())
+        }
+
+        async fn stat(&self, path: &VPath, _c: &Caller) -> Result<Metadata> {
+            // /artifacts/<id> → file (JSON metadata)
+            // /artifacts/<id>/raw → file (raw content)
+            // /artifacts/<id>/versions → file (version list)
+            let p = path.as_str();
+            if let Some(rest) = p.strip_prefix("/artifacts/") {
+                let parts: Vec<&str> = rest.splitn(2, '/').collect();
+                if parts.len() == 1 {
+                    // /artifacts/<id> → JSON metadata
+                    let v = self.cached_get(path.clone(), async {
+                        let body = serde_json::json!({"artifactId": parts[0]});
+                        self.post_json("/v1/artifacts/<id>", &body).await
+                    }).await?;
+                    return Ok(Metadata {
+                        path: path.clone(),
+                        kind: FileKind::File,
+                        size: None,
+                        modified: None,
+                        content_type: Some("application/json".into()),
+                    });
+                }
+                if parts[1] == "raw" {
+                    return Ok(Metadata {
+                        path: path.clone(),
+                        kind: FileKind::File,
+                        size: None,
+                        modified: None,
+                        content_type: Some("application/octet-stream".into()),
+                    });
+                }
+                if parts[1] == "versions" {
+                    return Ok(Metadata {
+                        path: path.clone(),
+                        kind: FileKind::File,
+                        size: None,
+                        modified: None,
+                        content_type: Some("application/json".into()),
+                    });
+                }
+            }
+            // Default: directory
+            Ok(Metadata {
+                path: path.clone(),
+                kind: FileKind::Dir,
+                size: None,
+                modified: None,
+                content_type: None,
+            })
+        }
+
+        async fn read(&self, path: &VPath, _c: &Caller) -> Result<Bytes> {
+            let p = path.as_str();
+            if p == "/projects" {
+                let v = self.get_json("/v1/artifacts/projects").await?;
+                return Ok(Bytes::from(serde_json::to_vec(&v).unwrap_or_default()));
+            }
+            if p == "/artifacts" {
+                let v = self.get_json("/v1/artifacts/projects").await?;
+                return Ok(Bytes::from(serde_json::to_vec(&v).unwrap_or_default()));
+            }
+            if let Some(rest) = p.strip_prefix("/artifacts/") {
+                let parts: Vec<&str> = rest.splitn(2, '/').collect();
+                if parts.len() == 1 {
+                    // /artifacts/<id> → JSON metadata
+                    let body = serde_json::json!({"artifactId": parts[0]});
+                    let v = self.post_json("/v1/artifacts/<id>", &body).await?;
+                    return Ok(Bytes::from(serde_json::to_vec_pretty(&v).unwrap_or_default()));
+                }
+                if parts[1] == "raw" {
+                    let body = serde_json::json!({"artifactId": parts[0]});
+                    let v = self.post_json("/v1/artifacts/<id>", &body).await?;
+                    let content = v.get("content").and_then(Value::as_str).unwrap_or("");
+                    return Ok(Bytes::from(content.to_string()));
+                }
+                if parts[1] == "versions" {
+                    let body = serde_json::json!({"artifactId": parts[0]});
+                    let v = self.post_json("/v1/artifacts/<id>/versions", &body).await?;
+                    return Ok(Bytes::from(serde_json::to_vec_pretty(&v).unwrap_or_default()));
+                }
+            }
+            // Default: return empty
+            Ok(Bytes::new())
+        }
+    }
+}
+
     use super::{Caller, Caps, DirEntry, FileKind, Metadata, Resource, Result, VPath};
     use anyhow::Context;
     use async_trait::async_trait;
@@ -1626,3 +1884,8 @@ mod tests {
         let _ = &c; // (Caller is used above)
     }
 }
+
+#[cfg(feature = "sangdb")]
+mod sangdb_resource;
+#[cfg(feature = "sangdb")]
+pub use sangdb_resource::{SangdbResource, sangdb_store};

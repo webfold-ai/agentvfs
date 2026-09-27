@@ -240,6 +240,22 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
         )),
         #[cfg(feature = "mem")]
         Some(("mem", config)) => Ok(Arc::new(agentvfs::resources::MemResource::new(config))),
+        #[cfg(feature = "artifacts")]
+        Some(("artifacts", config)) => {
+            // artifacts:<base_url>:<bearer_token> — e.g.
+            // --mount /artifacts=artifacts:http://127.0.0.1:8181:$CONDUIT_SERVICE_TOKEN
+            // Or set $PTYKTOS_ARTIFACT_URL / $CONDUIT_SERVICE_TOKEN; <config> can be empty
+            // to fall back to those env vars.
+            let (base, token) = if let Some((b, t)) = config.split_once(':') {
+                (b.to_string(), t.to_string())
+            } else {
+                (
+                    std::env::var("PTYKTOS_ARTIFACT_URL").unwrap_or_else(|_| "http://127.0.0.1:8181".into()),
+                    std::env::var("CONDUIT_SERVICE_TOKEN").unwrap_or_default(),
+                )
+            };
+            Ok(Arc::new(agentvfs::resources::ArtifactsResource::new(base, token)))
+        }
         _ => anyhow::bail!(
             "unknown mount spec `{spec}` — supported in this build: `ram`{}; see the README.",
             {

@@ -59,6 +59,11 @@ opentelemetry = "0.27"
 opentelemetry_sdk = { version = "0.27", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.27", default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
 tracing-opentelemetry = "0.28"
+# Ptyktos substrate-direct: the unified multi-store substrate. agentvfs forwards
+# <scheme>://<conn> through sangdb::ontology::dbx::LiveSource::from_str; the
+# `Table` re-export is the substrate's content-addressed store — same bytes whether
+# read through sangdb, agentvfs, or `std::fs::read`.
+sangdb = { path = "/home/ctown/projects/sangdb" }
 bytes = "1"
 futures = "0.3"
 glob = "0.3"

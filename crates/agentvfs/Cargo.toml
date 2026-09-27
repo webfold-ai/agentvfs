@@ -25,6 +25,10 @@ tar = { workspace = true }
 transport = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 object_store = { workspace = true, optional = true }
+# Ptyktos substrate-direct: the unified multi-store substrate. The Table re-export is
+# sangdb's content-addressed store; LiveSource::from_str dispatches <scheme>://<conn>
+# to the right backend adapter. agentvfs just forwards.
+sangdb = { workspace = true, optional = true }
 
 [features]
 default = ["disk"]
@@ -35,6 +39,7 @@ lakehouse = ["dep:transport"]   # mount the Iceberg lakehouse via Spice (cat .pa
 mem = ["dep:transport"]         # mount the `mem` memory layer as files (mem-server /list + /get) — real, read-only
 ferrousgate = ["dep:transport"] # mount the MCP tool catalog as files — stub
 artifacts = ["dep:transport"]    # mount conduit's Plannotator-compatible artifact server as files — real (via /v1/artifacts/*)
+sangdb = ["dep:sangdb"]         # the substrate-direct sangdb multi-store Resource (Postgres/MySQL/SQLite/MongoDB/Valkey/Meilisearch/Qdrant/SpiceDb + 12 more)
 config = ["dep:toml"]           # parse a workspace mount-config TOML
 fuse = []                       # `agentvfs mount` — expose the workspace as a real FUSE fs (stub; needs `fuser`)
 mcp = []                        # expose the workspace as an MCP server (stub; needs `rmcp`)
