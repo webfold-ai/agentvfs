@@ -7,32 +7,37 @@ members = ["crates/*"]
 #                   builtins + user commands + per-(resource,filetype) overrides), a tiny pipeline
 #                   interpreter (`cmd | cmd > path` + globs), snapshot/restore, the dispatcher+cache.
 #
-#                   HEADLINE: Substrate-direct resources mount the Ptyktos substrate primitives
-#                   DIRECTLY as files (no HTTP hop, no remote SDK, no MCP round-trip):
-#                     - KleisResource         — kleis kvlog AOF + CredentialStore ACL
-#                     - SangdbResource        — sangdb multi-store ontology (SQLite + PSQL + kvlog +
-#                                              Redis + Kafka + MQTT + ClickHouse + S3 + Git +
-#                                              HuggingFace Hub + 40+ more, all under one tree)
-#                     - LoreResource          — lore (LoreLake) runtime state
+#                   HEADLINE: Substrate-direct resources mount the Ptyktos substrate DIRECTLY as
+#                   files (no HTTP hop, no remote SDK, no MCP round-trip). The substrate is one
+#                   thing, not many: sangdb is the unified multi-store (the crate that used to be
+#                   called kleis / sangorm; sangdb::ontology is a submodule of it); lore is the runtime
+#                   on top of sangdb; conduit is the events/AOF substrate (formerly ferrousgate);
+#                   caretaker-forge / -policy and telos-receipt wrap the rest. The Spice / OpenDAL /
+#                   Ferrousgate resources have been folded into the substrate-direct path.
+#
+#                   Resources:
+#                     - SangdbResource        — sangdb multi-store (SQLite + PSQL + kvlog + Redis +
+#                                              Kafka + MQTT + ClickHouse + S3 + Git + HuggingFace
+#                                              Hub + 40+ more, under one ontology)
+#                     - LoreResource          — lore (LoreLake) runtime on top of sangdb
+#                     - ConduitResource       — conduit AOF (formerly ferrousgate)
 #                     - CaretakerForgeResource — caretaker-forge (GitHub/GitLab/Gitea) state
-#                     - CaretakerEvidenceResource — caretaker-evidence SignedEvidence AOF
 #                     - CaretakerPolicyResource — caretaker-policy Cedar decisions
 #                     - TeloReceiptsResource  — telos-receipt DecisionReceipt
 #                     - ClaudeResource / CodexResource — local session JSONL
 #                       (`~/.claude/projects/**/*.jsonl`, `~/.codex/sessions/rollout-*.jsonl`)
 #
-#                   Plus remote resources for off-host data:
-#                     RAM + Disk (always); S3/RustFS, GitHub, Lakehouse (Spice/Iceberg), Mem,
-#                     Ferrousgate (MCP tools as files), OpenDAL (40+ backends through one adapter).
+#                   Plus a single RemoteHttpResource for off-host data; legacy LakehouseResource /
+#                   OpendalResource / FerrousgateResource kept as stubs.
 #
 #   agentvfs-cli  — `agentvfs run '<cmdline>'`, `mount <path>` (FUSE), `snapshot`/`restore`, against a
 #                   workspace config TOML (mountpoint -> resource).
 #
 # A Rust take on the idea behind strukto-ai/mirage (Apache-2.0) — a unified VFS for agents — adapted
-# to this platform (Hermes/Temporal + Claude Code; backends = RustFS, the lakehouse, mem, extract4llm,
-# ferrousgate). The substrate-direct path is the headline because Ptyktos substrate identity
-# (hashtrinity::Table rows, apeiron::Map entries) survives the mount bit-for-bit: what the agent
-# reads through bash is what the substrate wrote, with no serde or HTTP layer in between.
+# to this platform (Hermes/Temporal + Claude Code). The substrate-direct path is the headline because
+# Ptyktos substrate identity (hashtrinity::Table rows, apeiron::Map entries) survives the mount
+# bit-for-bit: what the agent reads through bash is what the substrate wrote, with no serde or HTTP
+# layer in between.
 
 [workspace.package]
 edition = "2021"
