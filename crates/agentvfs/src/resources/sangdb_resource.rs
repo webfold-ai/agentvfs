@@ -1,11 +1,7 @@
-//! `SangdbResource` — the substrate-direct mount of the Ptyktos `sangdb` multi-store.
+//! Experimental store-shaped resource backed by an agentvfs-defined `Store` trait.
 //!
-//! The agentvfs headline is "mount the substrate DIRECTLY as files". This resource is
-//! what that looks like for `sangdb` (the unified multi-store substrate, formerly
-//! `kleis` / `sangorm`). Reads go through `sangdb`'s own primitives; the agent never
-//! touches `reqwest`, `hyper`, or `serde_json` — sangdb's `Table` re-export *is* the
-//! store, and the same bytes are on disk whether the agent reads them through bash
-//! or the substrate reads them through its own adapter.
+//! The tests use `InMemoryStore`. This module does not call sangdb's `LiveSource`
+//! or implement a production sangdb adapter; no backend interoperability is verified.
 //!
 //! # Path layout
 //!
@@ -16,28 +12,11 @@
 //! /<mount>/<scheme>://<conn>/<key-path>
 //! ```
 //!
-//! where `<scheme>://<conn>` is the connection string that `sangdb`'s `LiveSource`
-//! dispatches (e.g. `postgres://u:p@host/db`, `mongodb://cluster`, `qdrant://host:6333`,
-//! `spicedb://cluster.local`, `redis://host`, `sqlite://file.db`). The `<key-path>`
-//! is the rest of the path inside that store — agentvfs forwards it verbatim to the
-//! sangdb adapter for that LiveSource family.
+//! This is a prototype key format only: scheme-labelled keys are passed to the
+//! caller-supplied store, not dispatched to any upstream database. Do not put
+//! connection strings or credentials in virtual paths; `VPath` normalizes `://`.
 //!
-//! # What sangdb does *not* yet route (the gap)
-//!
-//! `LiveSource::from_str` covers ~16 backends today (Postgres / MySQL / SQLite / MongoDB
-//! / Valkey-Redis-Etcd / Meilisearch-ElasticSearch-OpenSearch / Qdrant-Weaviate-Milvus-
-//! Pinecone / SpiceDb-Neo4j-ArangoDB). For chunks/objects (s3/garage/rustfs/wasabi,
-//! Iceberg, ClickHouse, Vortex) the substrate goes through `sangdb-core` instead —
-//! which is wired as `SangdbCoreResource` next door. Both share the same VFS path
-//! syntax; pick the right mount for the right substrate layer.
-//!
-//! # Why this is the headline
-//!
-//! `sangdb` is the renamed `kleis` / `sangorm`. `kleis`'s `use sangorm::{Coord, Db, Model}`
-//! line is now `use sangdb::{Coord, Db, Model}`. `sangdb::ontology` is a submodule of
-//! the same crate. The agent's `cat /store/postgres://.../agent_sessions/<tenant>.json`
-//! line is bytes from sangdb — bit-for-bit identical to what the substrate's own
-//! Postgres adapter reads, with no serde layer in between.
+//! An upstream-backed mount and credential-safe path model remain to be implemented.
 
 use super::{Caller, Caps, DirEntry, Metadata, Resource, Result, VPath};
 use anyhow::anyhow;
@@ -45,42 +24,27 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use std::sync::Arc;
 
-/// The substrate-direct mount of a `sangdb` `Table` (the canonical substrate store).
-///
-/// Reads dispatch through `sangdb::ontology::dbx::LiveSource::from_str` to the
-/// right adapter (Postgres / MySQL / SQLite / MongoDB / Valkey-Redis-Etcd /
-/// Meilisearch-ElasticSearch-OpenSearch / Qdrant-Weaviate-Milvus-Pinecone /
-/// SpiceDb-Neo4j-ArangoDB). Writes go to the same path. The agent never knows
-/// which backend it's talking to — that's the substrate's job.
-///
-/// In production this is backed by `sangdb::Store::open_seed(...)` against an
-/// existing `.seed` snapshot directory; in tests a fresh in-memory
-/// `Table<String, String>` is enough.
+/// VFS adapter for a caller-supplied, agentvfs-defined store implementation.
+/// No production sangdb implementation is supplied here.
 pub struct SangdbResource {
     store: Arc<dyn sangdb_store::Store>,
 }
 
 impl SangdbResource {
-    /// Wrap an existing sangdb `Store` (the substrate's content-addressed
-    /// table — same bytes whether read through bash, sangdb, or `std::fs::read`).
+    /// Wrap a caller-supplied `sangdb_store::Store` implementation.
     pub fn new(store: Arc<dyn sangdb_store::Store>) -> Self {
         Self { store }
     }
 }
 
-/// Substrate store trait. The agentvfs resource trait is async (per `async_trait`),
-/// but sangdb's own `Table` is sync — direct reads are `memcpy` from the substrate's
-/// own AOF / SQLite / JSON file. We expose a sync `get` / `put` / `list` here; the
-/// `async_trait` adapter on `SangdbResource::read` just awaits the sync call.
+/// Agentvfs-local synchronous store trait. Not the upstream sangdb `Store`.
 pub mod sangdb_store {
     use super::DirEntry;
     use bytes::Bytes;
     use std::io;
 
-    /// The substrate store contract agentvfs depends on. Production wraps a
-    /// `sangdb::Store` (the canonical substrate table); tests wrap an in-memory
-    /// `HashMap`. Both are content-addressed — a chunk's key is its BLAKE3 hash,
-    /// so reads / writes are stable across substrate migrations.
+    /// Interface for a caller-provided key/value store. The test double is
+    /// an in-memory map; keys are not validated as content hashes.
     pub trait Store: Send + Sync {
         fn get(&self, key: &str) -> io::Result<Option<Bytes>>;
         fn put(&self, key: &str, value: Bytes) -> io::Result<()>;
@@ -90,9 +54,7 @@ pub mod sangdb_store {
     }
 }
 
-/// An in-memory `Store` implementation for tests and small archives. The
-/// production `sangdb::Store`-backed impl is constructed by `SangdbResource::new`
-/// with the right `Arc<dyn Store>`.
+/// In-memory test double; not a sangdb backend.
 pub struct InMemoryStore {
     id: &'static str,
     inner: tokio::sync::Mutex<std::collections::BTreeMap<String, Bytes>>,

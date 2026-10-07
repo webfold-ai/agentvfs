@@ -1,9 +1,7 @@
-//! `SangdbCoreResource` — the substrate-direct mount of the `sangdb-core` chunk/object layer.
+//! Experimental chunk-shaped resource backed by an agentvfs-local trait, not sangdb-core.
 //!
-//! Sister to [`SangdbResource`] (which mounts the canonical `sangdb::Table`). This one
-//! mounts the *chunk/object* layer that the canonical store is too thin to host — the
-//! content-addressed chunks that back garage/rustfs/wasabi/AWS-style object stores,
-//! the ThingsBoard/SCADA MQTT v3.1.1 edge transport, and the Garage `db.sqlite` reader.
+//! Sister to [`SangdbResource`]. Both currently use agentvfs-local traits and
+//! in-memory test doubles; neither has a verified upstream backend adapter.
 //!
 //! # Path layout
 //!
@@ -11,27 +9,9 @@
 //! /<mount>/<prefix>/<key-path>
 //! ```
 //!
-//! where `<prefix>` is the bucket / channel / table-name and `<key-path>` is the
-//! object key inside it. Unlike `SangdbResource`, the keys are content-addressed
-//! by default (BLAKE3 hash) — moving a dataset between backends is a pure
-//! `get(hash)` / `put(hash)` copy, idempotent and deduplicated.
+//! Keys are provided by callers; this resource does not validate content hashes.
 //!
-//! # Why both `SangdbResource` and `SangdbCoreResource`?
-//!
-//! The canonical `sangdb` crate's `Store` is a typed multi-store substrate (~16
-//! `LiveSource` kinds via `LiveSource::from_str`). The `sangdb-core` extracted crate
-//! adds the chunk/object layer that's too heavy for the canonical store to host
-//! (`S3ChunkBackend` over `hashtrinity::sync::s3::S3`, native MQTT v3.1.1, read-only
-//! Garage SQLite reader). Both are first-class substrate; both are mounted as files;
-//! pick the right one for the right layer.
-//!
-//! # Substrate-direct
-//!
-//! Reads go through `sangdb-core`'s own `ChunkBackend` trait (or its native MQTT
-//! client / SQLite reader). No HTTP, no JSON-on-the-wire, no SDK. The agent's
-//! `cat /chunkstore/garage/chunks/<blake3-hash>` is bytes from sangdb-core's
-//! `S3ChunkBackend`, with the same `hashtrinity::sync::s3::S3` SigV4 client it
-//! uses internally.
+//! Upstream `sangdb-core::ChunkBackend` integration is still owed.
 
 use super::{Caller, Caps, DirEntry, Metadata, Resource, Result, VPath};
 use anyhow::anyhow;
@@ -39,34 +19,26 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use std::sync::Arc;
 
-/// The substrate-direct mount of a `sangdb-core` chunk store.
-///
-/// In production this wraps `sangdb_core::S3ChunkBackend` (over `hashtrinity::sync::s3::S3`)
-/// for S3-compatible storage, or `sangdb_core::mqtt::Client` for the SCADA edge, or
-/// `sangdb_core::sqlite::Reader` for read-only Garage `db.sqlite`. In tests it wraps
-/// an in-memory `HashMap<String, Bytes>` keyed by content hash.
+/// VFS adapter for a caller-supplied `chunk_store::ChunkStore`.
+/// No upstream sangdb-core implementation is connected here.
 pub struct SangdbCoreResource {
     chunk_store: Arc<dyn chunk_store::ChunkStore>,
 }
 
 impl SangdbCoreResource {
-    /// Wrap a sangdb-core `ChunkStore` (the substrate's content-addressed chunk layer
-    /// — same bytes whether read through bash, sangdb-core, or `std::fs::read`).
+    /// Wrap a caller-supplied agentvfs-local chunk store.
     pub fn new(chunk_store: Arc<dyn chunk_store::ChunkStore>) -> Self {
         Self { chunk_store }
     }
 }
 
-/// Substrate chunk-store contract agentvfs depends on. Production wraps sangdb-core's
-/// `S3ChunkBackend` (the chunk/object layer the canonical `sangdb::Store` is too thin to
-/// host); tests wrap an in-memory map.
+/// Agentvfs-local chunk-store contract; not sangdb-core's `ChunkBackend`.
 pub mod chunk_store {
     use super::DirEntry;
     use bytes::Bytes;
     use std::io;
 
-    /// The substrate chunk-store contract. Content-addressed — the key IS the BLAKE3 hash,
-    /// so `get` / `put` / `has` are stable across substrate migrations.
+    /// Caller-provided chunk interface. Hash validation is not implemented here.
     pub trait ChunkStore: Send + Sync {
         /// Fetch a chunk by hash. `Ok(None)` when the backend doesn't hold it.
         fn get(&self, hash: &str) -> io::Result<Option<Bytes>>;

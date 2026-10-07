@@ -1,0 +1,18 @@
+services:
+  agentvfs:
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    environment:
+      AGENTVFS_HTTP_TOKEN: ${AGENTVFS_HTTP_TOKEN:?set a test-only token}
+      RUST_LOG: warn
+    ports:
+      - "127.0.0.1:${AGENTVFS_PORT:-8770}:8770"
+    volumes:
+      - ./tests/fixtures:/fixtures:ro
+    read_only: true
+    tmpfs: /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

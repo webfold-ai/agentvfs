@@ -1,0 +1,5 @@
+**/.git
+**/target
+agentvfs/
+.integration-build/*
+!.integration-build/agentvfs
