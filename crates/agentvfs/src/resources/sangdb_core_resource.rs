@@ -21,7 +21,7 @@
 //! The canonical `sangdb` crate's `Store` is a typed multi-store substrate (~16
 //! `LiveSource` kinds via `LiveSource::from_str`). The `sangdb-core` extracted crate
 //! adds the chunk/object layer that's too heavy for the canonical store to host
-//! (`S3ChunkBackend` over `hashtrinity::sync::s3::S3`, native MQTT v3.1.1, read-only
+//! (`S3ChunkBackend` over `transport::sync::s3::S3`, native MQTT v3.1.1, read-only
 //! Garage SQLite reader). Both are first-class substrate; both are mounted as files;
 //! pick the right one for the right layer.
 //!
@@ -30,7 +30,7 @@
 //! Reads go through `sangdb-core`'s own `ChunkBackend` trait (or its native MQTT
 //! client / SQLite reader). No HTTP, no JSON-on-the-wire, no SDK. The agent's
 //! `cat /chunkstore/garage/chunks/<blake3-hash>` is bytes from sangdb-core's
-//! `S3ChunkBackend`, with the same `hashtrinity::sync::s3::S3` SigV4 client it
+//! `S3ChunkBackend`, with the same `transport::sync::s3::S3` SigV4 client it
 //! uses internally.
 
 use super::{Caller, Caps, DirEntry, Metadata, Resource, Result, VPath};
@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 /// The substrate-direct mount of a `sangdb-core` chunk store.
 ///
-/// In production this wraps `sangdb_core::S3ChunkBackend` (over `hashtrinity::sync::s3::S3`)
+/// In production this wraps `sangdb_core::S3ChunkBackend` (over `transport::sync::s3::S3`)
 /// for S3-compatible storage, or `sangdb_core::mqtt::Client` for the SCADA edge, or
 /// `sangdb_core::sqlite::Reader` for read-only Garage `db.sqlite`. In tests it wraps
 /// an in-memory `HashMap<String, Bytes>` keyed by content hash.
