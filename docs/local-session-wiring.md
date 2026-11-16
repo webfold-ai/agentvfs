@@ -96,7 +96,10 @@ Negative controls, actually run:
    bound, exit 101. Restore → remote HTTP 2/2 and combined 21/21 pass.
 
 The Linux/macOS/Windows CI matrix is added for these exact selected features.
-**Local evidence is Linux only; adding a matrix does not mean other OS jobs ran.**
+All three jobs on PR #2 were refused before execution by GitHub's account
+payment/spending-limit block (macOS job 133191369085 has zero steps and no runner;
+Windows 133191368796 and Ubuntu 133191368352 have the same billing annotation).
+**Local evidence is Linux only; the failed job statuses are not compile/test failures.**
 
 ## Explicit boundaries
 
