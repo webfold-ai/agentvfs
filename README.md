@@ -69,7 +69,7 @@ agentvfs --mount /store=sangdb:/var/lib/sangdb/main.db \
          run 'cat /store/postgres://u:p@db/jobs/<id>.json | jq .tenant_id > /work/t && cat /policy/cedar/$(cat /work/t)/invoke/jobs.json | jq .allowed'
 
 # 5. Local agent sessions (no network, no bedrock dep):
-cargo run -p agentvfs-cli --features local_sessions -- \
+cargo run -p agentvfs-cli --no-default-features --features local_sessions -- \
   --mount /claude=claude --mount /codex=codex run 'ls /claude/sessions | head'
 
 # (programmatic) — embed it:
@@ -140,6 +140,8 @@ The Ptyktos substrate directive (`biota` for HTTP, `transport` for TCP/TLS, `san
 - **MCP feature** — expose the workspace as an MCP server (via `rmcp`, TODO) — tools `vfs_execute`/`vfs_read`/`vfs_write`/`vfs_list` — so it's available to any MCP client.
 
 ## Status / caveats
+
+- **Local memory wiring verification:** see [the local-session guide](docs/local-session-wiring.md) for selected-feature build commands, explicit-root mounts, 21 passing tests, the baseline and negative controls. This is not a FUSE mount or all-features compatibility claim.
 
 - **Substrate-direct is the headline.** `SangdbResource` / `SangdbCoreResource` / `LoreResource` / `ConduitResource` / `CaretakerForgeResource` / `TeloPolicyResource` / `TeloReceiptsResource` mount the on-disk substrate state directly — no HTTP, no SDK, no MCP round-trip.
 - **`sangdb` is the unified substrate.** It is what `kleis` / `sangorm` was renamed to. `sangdb::ontology` is a submodule of sangdb; `lore` is the runtime on top of sangdb. They are one substrate, not three.

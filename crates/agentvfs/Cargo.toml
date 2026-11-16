@@ -33,6 +33,7 @@ sangdb = { workspace = true, optional = true }
 [features]
 default = ["disk"]
 disk = []                       # the local-dir Resource (real)
+local_sessions = []             # read-only local Claude/Codex JSONL views; no network
 s3 = ["dep:object_store"]                # S3-compatible Resource (RustFS/R2/Wasabi/SeaweedFS/AWS) — real
 github = ["dep:transport"]      # mount a repo's tree as files — stub
 lakehouse = ["dep:transport"]   # mount the Iceberg lakehouse via Spice (cat .parquet => SQL) — stub
