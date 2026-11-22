@@ -350,7 +350,7 @@ mod s3 {
     use object_store::{
         aws::{AmazonS3, AmazonS3Builder},
         path::Path as OsPath,
-        ObjectStore, PutPayload,
+        ObjectStore, ObjectStoreExt, PutPayload,
     };
 
     /// An S3-compatible object store mounted as a subtree. Auth/endpoint via env (`AWS_ACCESS_KEY_ID`,
