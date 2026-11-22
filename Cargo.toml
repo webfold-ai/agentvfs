@@ -55,10 +55,10 @@ anyhow = "1"
 async-trait = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-opentelemetry = "0.27"
-opentelemetry_sdk = { version = "0.27", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.27", default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
-tracing-opentelemetry = "0.28"
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
+tracing-opentelemetry = "0.34"
 # Ptyktos substrate-direct: the unified multi-store substrate. agentvfs forwards
 # <scheme>://<conn> through sangdb::ontology::dbx::LiveSource::from_str; the
 # `Table` re-export is the substrate's content-addressed store — same bytes whether
@@ -84,7 +84,7 @@ transport = { path = "/home/ctown/projects/transport", default-features = false,
 # replacement for `serde_json::Value` on Spice's genuinely dynamic SQL-row JSON.
 hashtrinity = { git = "https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git", default-features = false, features = ["syntax", "hex", "base64"] }
 # S3-compatible object store (RustFS / R2 / Wasabi / SeaweedFS / AWS) — for the `s3` feature.
-object_store = { version = "0.11", features = ["aws"] }
+object_store = { version = "0.14", features = ["aws"] }
 # Apache OpenDAL — one `Operator` abstraction over 40+ storage backends (S3/GCS/Azure/WebDAV/HDFS/
 # Mongo/Redis/local-fs/memory/…, via `opendal::services`) — for the `opendal` feature. `services-fs`
 # and `services-memory` are enabled here (no external creds needed, used by the crate's own tests);
