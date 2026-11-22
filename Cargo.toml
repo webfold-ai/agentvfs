@@ -9,17 +9,17 @@ members = ["crates/*"]
 #
 #                   HEADLINE: Substrate-direct resources mount the Ptyktos substrate DIRECTLY as
 #                   files (no HTTP hop, no remote SDK, no MCP round-trip). The substrate is one
-#                   thing, not many: sangdb is the unified multi-store (the crate that used to be
-#                   called kleis / sangorm; sangdb::ontology is a submodule of it); lore is the runtime
-#                   on top of sangdb; conduit is the events/AOF substrate (formerly ferrousgate);
+#                   thing, not many: iotadb is the unified multi-store (the crate that used to be
+#                   called kleis / sangorm; iotadb::ontology is a submodule of it); lore is the runtime
+#                   on top of iotadb; conduit is the events/AOF substrate (formerly ferrousgate);
 #                   caretaker-forge / -policy and telos-receipt wrap the rest. The Spice / OpenDAL /
 #                   Ferrousgate resources have been folded into the substrate-direct path.
 #
 #                   Resources:
-#                     - SangdbResource        — sangdb multi-store (SQLite + PSQL + kvlog + Redis +
+#                     - IotadbResource        — iotadb multi-store (SQLite + PSQL + kvlog + Redis +
 #                                              Kafka + MQTT + ClickHouse + S3 + Git + HuggingFace
 #                                              Hub + 40+ more, under one ontology)
-#                     - LoreResource          — lore (LoreLake) runtime on top of sangdb
+#                     - LoreResource          — lore (LoreLake) runtime on top of iotadb
 #                     - ConduitResource       — conduit AOF (formerly ferrousgate)
 #                     - CaretakerForgeResource — caretaker-forge (GitHub/GitLab/Gitea) state
 #                     - CaretakerPolicyResource — caretaker-policy Cedar decisions
@@ -59,11 +59,6 @@ opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
 tracing-opentelemetry = "0.34"
-# Ptyktos substrate-direct: the unified multi-store substrate. agentvfs forwards
-# <scheme>://<conn> through sangdb::ontology::dbx::LiveSource::from_str; the
-# `Table` re-export is the substrate's content-addressed store — same bytes whether
-# read through sangdb, agentvfs, or `std::fs::read`.
-sangdb = { path = "/home/ctown/projects/sangdb" }
 bytes = "1"
 futures = "0.3"
 glob = "0.3"
@@ -72,17 +67,7 @@ clap = { version = "4", features = ["derive", "env"] }
 # feature-gated backends (kept out of the default build):
 # This ecosystem's own native HTTP client (replacing `reqwest`) — GitHub/Lakehouse/Mem/Ferrousgate
 # all talk HTTP through this, not a generic crate. See `crates/agentvfs/src/resources.rs`.
-# Note 2026-09-28: bedrock currently does not compile (34 pre-existing errors per the
-# hosting-runtime workspace comment); we follow the substrate directive and use the standalone
-# `transport` crate (the extracted transport kernel from bedrock) instead, which is in
-# `~/projects/transport` and compiles clean. The bedrock path-dep stays here as a placeholder
-# for the eventual bedrock restoration.
-bedrock = { git = "https://github.com/Ptyktos/bedrock" }
-transport = { path = "/home/ctown/projects/transport", default-features = false, features = ["native"] }
-# This ecosystem's own hashmap/serialization/encoding library — used here for its `codec::syntax`
-# universal term (`SyntaxTerm`/`parse_surface`/`render_surface`), the `lakehouse` feature's
-# replacement for `serde_json::Value` on Spice's genuinely dynamic SQL-row JSON.
-hashtrinity = { git = "https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git", default-features = false, features = ["syntax", "hex", "base64"] }
+transport = { git = "https://github.com/Ptyktos/transport", rev = "c8a6e7822ded9a24e30ffc9deac2427eac084076", default-features = false, features = ["native"] }
 # S3-compatible object store (RustFS / R2 / Wasabi / SeaweedFS / AWS) — for the `s3` feature.
 object_store = { version = "0.14", features = ["aws"] }
 # Apache OpenDAL — one `Operator` abstraction over 40+ storage backends (S3/GCS/Azure/WebDAV/HDFS/

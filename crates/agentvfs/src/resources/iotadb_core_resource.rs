@@ -1,6 +1,6 @@
-//! `SangdbCoreResource` — the substrate-direct mount of the `sangdb-core` chunk/object layer.
+//! `IotadbCoreResource` — the substrate-direct mount of the `iotadb-core` chunk/object layer.
 //!
-//! Sister to [`SangdbResource`] (which mounts the canonical `sangdb::Table`). This one
+//! Sister to [`IotadbResource`] (which mounts the canonical `iotadb::Table`). This one
 //! mounts the *chunk/object* layer that the canonical store is too thin to host — the
 //! content-addressed chunks that back garage/rustfs/wasabi/AWS-style object stores,
 //! the ThingsBoard/SCADA MQTT v3.1.1 edge transport, and the Garage `db.sqlite` reader.
@@ -12,14 +12,14 @@
 //! ```
 //!
 //! where `<prefix>` is the bucket / channel / table-name and `<key-path>` is the
-//! object key inside it. Unlike `SangdbResource`, the keys are content-addressed
+//! object key inside it. Unlike `IotadbResource`, the keys are content-addressed
 //! by default (BLAKE3 hash) — moving a dataset between backends is a pure
 //! `get(hash)` / `put(hash)` copy, idempotent and deduplicated.
 //!
-//! # Why both `SangdbResource` and `SangdbCoreResource`?
+//! # Why both `IotadbResource` and `IotadbCoreResource`?
 //!
-//! The canonical `sangdb` crate's `Store` is a typed multi-store substrate (~16
-//! `LiveSource` kinds via `LiveSource::from_str`). The `sangdb-core` extracted crate
+//! The canonical `iotadb` crate's `Store` is a typed multi-store substrate (~16
+//! `LiveSource` kinds via `LiveSource::from_str`). The `iotadb-core` extracted crate
 //! adds the chunk/object layer that's too heavy for the canonical store to host
 //! (`S3ChunkBackend` over `transport::sync::s3::S3`, native MQTT v3.1.1, read-only
 //! Garage SQLite reader). Both are first-class substrate; both are mounted as files;
@@ -27,9 +27,9 @@
 //!
 //! # Substrate-direct
 //!
-//! Reads go through `sangdb-core`'s own `ChunkBackend` trait (or its native MQTT
+//! Reads go through `iotadb-core`'s own `ChunkBackend` trait (or its native MQTT
 //! client / SQLite reader). No HTTP, no JSON-on-the-wire, no SDK. The agent's
-//! `cat /chunkstore/garage/chunks/<blake3-hash>` is bytes from sangdb-core's
+//! `cat /chunkstore/garage/chunks/<blake3-hash>` is bytes from iotadb-core's
 //! `S3ChunkBackend`, with the same `transport::sync::s3::S3` SigV4 client it
 //! uses internally.
 
@@ -39,26 +39,26 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use std::sync::Arc;
 
-/// The substrate-direct mount of a `sangdb-core` chunk store.
+/// The substrate-direct mount of a `iotadb-core` chunk store.
 ///
-/// In production this wraps `sangdb_core::S3ChunkBackend` (over `transport::sync::s3::S3`)
-/// for S3-compatible storage, or `sangdb_core::mqtt::Client` for the SCADA edge, or
-/// `sangdb_core::sqlite::Reader` for read-only Garage `db.sqlite`. In tests it wraps
+/// In production this wraps `iotadb_core::S3ChunkBackend` (over `transport::sync::s3::S3`)
+/// for S3-compatible storage, or `iotadb_core::mqtt::Client` for the SCADA edge, or
+/// `iotadb_core::sqlite::Reader` for read-only Garage `db.sqlite`. In tests it wraps
 /// an in-memory `HashMap<String, Bytes>` keyed by content hash.
-pub struct SangdbCoreResource {
+pub struct IotadbCoreResource {
     chunk_store: Arc<dyn chunk_store::ChunkStore>,
 }
 
-impl SangdbCoreResource {
-    /// Wrap a sangdb-core `ChunkStore` (the substrate's content-addressed chunk layer
-    /// — same bytes whether read through bash, sangdb-core, or `std::fs::read`).
+impl IotadbCoreResource {
+    /// Wrap a iotadb-core `ChunkStore` (the substrate's content-addressed chunk layer
+    /// — same bytes whether read through bash, iotadb-core, or `std::fs::read`).
     pub fn new(chunk_store: Arc<dyn chunk_store::ChunkStore>) -> Self {
         Self { chunk_store }
     }
 }
 
-/// Substrate chunk-store contract agentvfs depends on. Production wraps sangdb-core's
-/// `S3ChunkBackend` (the chunk/object layer the canonical `sangdb::Store` is too thin to
+/// Substrate chunk-store contract agentvfs depends on. Production wraps iotadb-core's
+/// `S3ChunkBackend` (the chunk/object layer the canonical `iotadb::Store` is too thin to
 /// host); tests wrap an in-memory map.
 pub mod chunk_store {
     use super::DirEntry;
@@ -75,7 +75,7 @@ pub mod chunk_store {
         /// True if the backend holds `hash`.
         fn has(&self, hash: &str) -> io::Result<bool>;
         /// Optional: list chunks under a prefix. `None` means the backend doesn't support
-        /// listing (S3's `ListObjects` is the canonical case — sangdb-core's
+        /// listing (S3's `ListObjects` is the canonical case — iotadb-core's
         /// `S3ChunkBackend` can opt into it via the `ListObjectsV2` wire shape).
         fn list(&self, prefix: &str) -> io::Result<Option<Vec<DirEntry>>>;
         fn id(&self) -> &'static str;
@@ -100,26 +100,26 @@ impl InMemoryChunkStore {
 impl chunk_store::ChunkStore for InMemoryChunkStore {
     fn get(&self, hash: &str) -> std::io::Result<Option<Bytes>> {
         let g = self.inner.try_lock().map_err(|e| {
-            std::io::Error::other(format!("sangdb-core InMemoryChunkStore lock poisoned or held: {e}"))
+            std::io::Error::other(format!("iotadb-core InMemoryChunkStore lock poisoned or held: {e}"))
         })?;
         Ok(g.get(hash).cloned())
     }
     fn put(&self, hash: &str, data: Bytes) -> std::io::Result<()> {
         let mut g = self.inner.try_lock().map_err(|e| {
-            std::io::Error::other(format!("sangdb-core InMemoryChunkStore lock poisoned or held: {e}"))
+            std::io::Error::other(format!("iotadb-core InMemoryChunkStore lock poisoned or held: {e}"))
         })?;
         g.insert(hash.to_string(), data);
         Ok(())
     }
     fn has(&self, hash: &str) -> std::io::Result<bool> {
         let g = self.inner.try_lock().map_err(|e| {
-            std::io::Error::other(format!("sangdb-core InMemoryChunkStore lock poisoned or held: {e}"))
+            std::io::Error::other(format!("iotadb-core InMemoryChunkStore lock poisoned or held: {e}"))
         })?;
         Ok(g.contains_key(hash))
     }
     fn list(&self, prefix: &str) -> std::io::Result<Option<Vec<DirEntry>>> {
         let g = self.inner.try_lock().map_err(|e| {
-            std::io::Error::other(format!("sangdb-core InMemoryChunkStore lock poisoned or held: {e}"))
+            std::io::Error::other(format!("iotadb-core InMemoryChunkStore lock poisoned or held: {e}"))
         })?;
         let out: Vec<DirEntry> = g
             .range(prefix.to_string()..)
@@ -154,9 +154,9 @@ fn split_path(path: &VPath) -> (Option<String>, Option<String>) {
 }
 
 #[async_trait]
-impl Resource for SangdbCoreResource {
+impl Resource for IotadbCoreResource {
     fn id(&self) -> &'static str {
-        "sangdb-core"
+        "iotadb-core"
     }
 
     fn caps(&self) -> Caps {
@@ -172,8 +172,8 @@ impl Resource for SangdbCoreResource {
 
     async fn stat(&self, path: &VPath, _caller: &Caller) -> Result<Metadata> {
         let (prefix, key) = split_path(path);
-        let key = key.ok_or_else(|| anyhow!("sangdb-core stat needs a key after the prefix"))?;
-        let prefix = prefix.ok_or_else(|| anyhow!("sangdb-core stat needs a prefix (e.g. /<prefix>/<key>)"))?;
+        let key = key.ok_or_else(|| anyhow!("iotadb-core stat needs a key after the prefix"))?;
+        let prefix = prefix.ok_or_else(|| anyhow!("iotadb-core stat needs a prefix (e.g. /<prefix>/<key>)"))?;
         let full_key = format!("{prefix}/{key}");
         match self.chunk_store.get(&full_key)? {
             Some(bytes) => Ok(Metadata {
@@ -183,18 +183,18 @@ impl Resource for SangdbCoreResource {
                 modified: None,
                 content_type: None,
             }),
-            None => Err(anyhow!("no such chunk `{full_key}` in sangdb-core store")),
+            None => Err(anyhow!("no such chunk `{full_key}` in iotadb-core store")),
         }
     }
 
     async fn read(&self, path: &VPath, _caller: &Caller) -> Result<Bytes> {
         let (prefix, key) = split_path(path);
-        let key = key.ok_or_else(|| anyhow!("sangdb-core read needs a key after the prefix"))?;
-        let prefix = prefix.ok_or_else(|| anyhow!("sangdb-core read needs a prefix (e.g. /<prefix>/<key>)"))?;
+        let key = key.ok_or_else(|| anyhow!("iotadb-core read needs a key after the prefix"))?;
+        let prefix = prefix.ok_or_else(|| anyhow!("iotadb-core read needs a prefix (e.g. /<prefix>/<key>)"))?;
         let full_key = format!("{prefix}/{key}");
         self.chunk_store
             .get(&full_key)?
-            .ok_or_else(|| anyhow!("no such chunk `{full_key}` in sangdb-core store"))
+            .ok_or_else(|| anyhow!("no such chunk `{full_key}` in iotadb-core store"))
     }
 
     async fn list(&self, path: &VPath, _caller: &Caller) -> Result<Vec<DirEntry>> {
@@ -222,7 +222,7 @@ impl Resource for SangdbCoreResource {
                 match self.chunk_store.list(&query_prefix)? {
                     Some(entries) => Ok(entries),
                     None => Err(anyhow!(
-                        "sangdb-core list not supported by this chunk store backend"
+                        "iotadb-core list not supported by this chunk store backend"
                     )),
                 }
             }
@@ -231,30 +231,30 @@ impl Resource for SangdbCoreResource {
 
     async fn write(&self, path: &VPath, data: Bytes, _caller: &Caller) -> Result<()> {
         let (prefix, key) = split_path(path);
-        let key = key.ok_or_else(|| anyhow!("sangdb-core write needs a key after the prefix"))?;
-        let prefix = prefix.ok_or_else(|| anyhow!("sangdb-core write needs a prefix (e.g. /<prefix>/<key>)"))?;
+        let key = key.ok_or_else(|| anyhow!("iotadb-core write needs a key after the prefix"))?;
+        let prefix = prefix.ok_or_else(|| anyhow!("iotadb-core write needs a prefix (e.g. /<prefix>/<key>)"))?;
         let full_key = format!("{prefix}/{key}");
         self.chunk_store.put(&full_key, data)?;
         Ok(())
     }
 
     async fn mkdir(&self, _path: &VPath, _caller: &Caller) -> Result<()> {
-        Err(anyhow!("sangdb-core is content-addressed — no directories at the substrate layer"))
+        Err(anyhow!("iotadb-core is content-addressed — no directories at the substrate layer"))
     }
 
     async fn remove(&self, path: &VPath, _recursive: bool, _caller: &Caller) -> Result<()> {
         let (_prefix, _key) = split_path(path);
-        let _key = _key.ok_or_else(|| anyhow!("sangdb-core remove needs a key after the prefix"))?;
+        let _key = _key.ok_or_else(|| anyhow!("iotadb-core remove needs a key after the prefix"))?;
         // Content-addressed chunks can't be "deleted" in the S3 sense — they'd need
         // a tombstone + GC. For the substrate-direct mount we surface this as an error
         // and leave tombstone lifecycle to the chunk-store implementation.
         Err(anyhow!(
-            "sangdb-core chunks are content-addressed — delete is tombstone + GC, not exposed here"
+            "iotadb-core chunks are content-addressed — delete is tombstone + GC, not exposed here"
         ))
     }
 
     async fn rename(&self, _from: &VPath, _to: &VPath, _caller: &Caller) -> Result<()> {
-        Err(anyhow!("sangdb-core is content-addressed — rename is `cp + rm` at the substrate layer"))
+        Err(anyhow!("iotadb-core is content-addressed — rename is `cp + rm` at the substrate layer"))
     }
 }
 
@@ -269,8 +269,8 @@ mod tests {
     #[tokio::test]
     async fn put_and_get_chunk_by_hash() {
         let store: Arc<dyn chunk_store::ChunkStore> =
-            Arc::new(InMemoryChunkStore::new("test-sangdb-core"));
-        let r = SangdbCoreResource::new(store);
+            Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
+        let r = IotadbCoreResource::new(store);
         let hash = "blake3:7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069";
         r.write(
             &VPath::new(&format!("/chunks/{hash}")),
@@ -289,8 +289,8 @@ mod tests {
     #[tokio::test]
     async fn stat_returns_size_of_chunk() {
         let store: Arc<dyn chunk_store::ChunkStore> =
-            Arc::new(InMemoryChunkStore::new("test-sangdb-core"));
-        let r = SangdbCoreResource::new(store);
+            Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
+        let r = IotadbCoreResource::new(store);
         let hash = "blake3:abc";
         let payload = b"x".repeat(1024);
         r.write(
@@ -310,8 +310,8 @@ mod tests {
     #[tokio::test]
     async fn list_at_mount_root_surfaces_chunks_dir() {
         let store: Arc<dyn chunk_store::ChunkStore> =
-            Arc::new(InMemoryChunkStore::new("test-sangdb-core"));
-        let r = SangdbCoreResource::new(store);
+            Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
+        let r = IotadbCoreResource::new(store);
         let entries = r.list(&VPath::new("/"), &alice_agent()).await.expect("list");
         let names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
         assert!(names.contains(&"chunks".to_string()));
@@ -320,8 +320,8 @@ mod tests {
     #[tokio::test]
     async fn list_under_prefix_returns_chunks_with_prefix() {
         let store: Arc<dyn chunk_store::ChunkStore> =
-            Arc::new(InMemoryChunkStore::new("test-sangdb-core"));
-        let r = SangdbCoreResource::new(store);
+            Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
+        let r = IotadbCoreResource::new(store);
         for h in ["blake3:aa", "blake3:ab", "blake3:cc"] {
             r.write(
                 &VPath::new(&format!("/chunks/{h}")),
@@ -341,8 +341,8 @@ mod tests {
     #[tokio::test]
     async fn missing_chunk_returns_error() {
         let store: Arc<dyn chunk_store::ChunkStore> =
-            Arc::new(InMemoryChunkStore::new("test-sangdb-core"));
-        let r = SangdbCoreResource::new(store);
+            Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
+        let r = IotadbCoreResource::new(store);
         let err = r
             .read(
                 &VPath::new("/chunks/blake3:does-not-exist"),
@@ -356,8 +356,8 @@ mod tests {
     #[tokio::test]
     async fn path_without_prefix_is_rejected() {
         let store: Arc<dyn chunk_store::ChunkStore> =
-            Arc::new(InMemoryChunkStore::new("test-sangdb-core"));
-        let r = SangdbCoreResource::new(store);
+            Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
+        let r = IotadbCoreResource::new(store);
         let err = r.read(&VPath::new("/"), &alice_agent()).await.unwrap_err();
         assert!(err.to_string().contains("needs a key"));
     }
@@ -368,8 +368,8 @@ mod tests {
         // GC handles it. The mount surfaces this as an explanatory error so the agent
         // sees the constraint instead of silently failing.
         let store: Arc<dyn chunk_store::ChunkStore> =
-            Arc::new(InMemoryChunkStore::new("test-sangdb-core"));
-        let r = SangdbCoreResource::new(store);
+            Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
+        let r = IotadbCoreResource::new(store);
         r.write(
             &VPath::new("/chunks/blake3:xyz"),
             Bytes::from_static(b"x"),
@@ -387,8 +387,8 @@ mod tests {
     #[tokio::test]
     async fn mkdir_returns_substrate_layer_error() {
         let store: Arc<dyn chunk_store::ChunkStore> =
-            Arc::new(InMemoryChunkStore::new("test-sangdb-core"));
-        let r = SangdbCoreResource::new(store);
+            Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
+        let r = IotadbCoreResource::new(store);
         let err = r
             .mkdir(&VPath::new("/chunks/anywhere"), &alice_agent())
             .await
