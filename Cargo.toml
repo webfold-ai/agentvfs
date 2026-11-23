@@ -67,7 +67,6 @@ clap = { version = "4", features = ["derive", "env"] }
 # feature-gated backends (kept out of the default build):
 # This ecosystem's own native HTTP client (replacing `reqwest`) — GitHub/Lakehouse/Mem/Ferrousgate
 # all talk HTTP through this, not a generic crate. See `crates/agentvfs/src/resources.rs`.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 transport = { git = "https://github.com/Ptyktos/transport", rev = "c8a6e7822ded9a24e30ffc9deac2427eac084076", default-features = false, features = ["native"] }
 # S3-compatible object store (RustFS / R2 / Wasabi / SeaweedFS / AWS) — for the `s3` feature.
 object_store = { version = "0.14", features = ["aws"] }
