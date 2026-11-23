@@ -1,6 +1,14 @@
 # cargo-deny — minimal. Tighten as the dep tree fills in.
 [advisories]
 yanked = "deny"
+ignore = [
+    # INFORMATIONAL (unmaintained), not vulnerabilities; added 2026-11-22. No patched release exists for either
+    # (patched = []). Impact: both arrive only through `object_store` (the optional `s3` feature), which uses
+    # chrono for object timestamps; no known exploit. Remove both when object_store drops chrono, or when
+    # the s3 resource moves to another client.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no patched release; via object_store (s3 feature)" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained (wraps chrono); no patched release; via object_store (s3 feature)" },
+]
 
 [licenses]
 # Permissive-only. The list is a superset for the feature-gated remote backends (`s3`/`github`/

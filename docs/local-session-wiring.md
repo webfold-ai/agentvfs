@@ -29,17 +29,10 @@ and `thinking.jsonl`. Views remain read-only. These paths belong to the embedded
 `Workspace`; they are not host filesystem/FUSE paths. In particular Webfold's host
 folder walker cannot read them directly until the source-read seam is connected.
 
-## Build portability repair
+## Dependencies
 
-Main `87617a3` used missing absolute dependencies `/home/ctown/projects/sangdb`
-and `/home/ctown/projects/transport`, so a clean checkout failed before tests.
-They now use Git revisions, with the lockfile updated:
-
-- sangdb `1d8f2a85ef20df77baf7cf40abaac3c4ea334862`;
-- transport `c8a6e7822ded9a24e30ffc9deac2427eac084076`.
-
-This removes host-path dependence, not the need for authorized dependency access.
-Unrelated substrate features were not certified against these pins.
+The dependencies are Git revisions of `webfold-ai/iotadb` and `Ptyktos/transport` (see `Cargo.toml` and `Cargo.lock`),
+not host paths, so a clean checkout builds. Unrelated substrate features were not certified against these pins.
 
 ## The existing remote `mem` resource
 

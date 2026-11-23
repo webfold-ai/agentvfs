@@ -10,9 +10,9 @@
 //!   `mem-server`'s `/list` + `/get`), `FerrousgateResource` (`ferrousgate` — the MCP tool catalog as
 //!   files: write args, read results). Tenant-data resources forward the `Caller` to ferrousgate
 //!   (confused-deputy stop — query as the caller, not as the worker).
-//! - feature-gated substrate-direct backends — [`SangdbResource`] (`sangdb` — the unified multi-store
+//! - feature-gated substrate-direct backends — [`IotadbResource`] (`iotadb` — the unified multi-store
 //!   substrate, formerly `kleis`/`sangorm`; the agent's `cat /store/postgres://…/agent_sessions/<t>.json`
-//!   is bytes from sangdb itself, no HTTP hop), [`SangdbCoreResource`] (`sangdb-core` — the chunk/object
+//!   is bytes from iotadb itself, no HTTP hop), [`IotadbCoreResource`] (`iotadb-core` — the chunk/object
 //!   layer the canonical store is too thin to host: S3-compatible storage via `transport::sync::s3::S3`,
 //!   native MQTT v3.1.1, read-only Garage `db.sqlite`).
 
@@ -355,7 +355,7 @@ mod s3 {
     use object_store::{
         aws::{AmazonS3, AmazonS3Builder},
         path::Path as OsPath,
-        ObjectStore, PutPayload,
+        ObjectStore, ObjectStoreExt, PutPayload,
     };
 
     /// An S3-compatible object store mounted as a subtree. Auth/endpoint via env (`AWS_ACCESS_KEY_ID`,
@@ -1891,12 +1891,12 @@ mod tests {
     }
 }
 
-#[cfg(feature = "sangdb")]
-mod sangdb_resource;
-#[cfg(feature = "sangdb")]
-pub use sangdb_resource::{SangdbResource, sangdb_store};
+#[cfg(feature = "iotadb")]
+mod iotadb_resource;
+#[cfg(feature = "iotadb")]
+pub use iotadb_resource::{IotadbResource, iotadb_store};
 
-#[cfg(feature = "sangdb")]
-mod sangdb_core_resource;
-#[cfg(feature = "sangdb")]
-pub use sangdb_core_resource::{SangdbCoreResource, chunk_store as sangdb_chunk_store};
+#[cfg(feature = "iotadb")]
+mod iotadb_core_resource;
+#[cfg(feature = "iotadb")]
+pub use iotadb_core_resource::{IotadbCoreResource, chunk_store as iotadb_chunk_store};

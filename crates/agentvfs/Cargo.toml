@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "A unified virtual filesystem for AI agents that mounts the Ptyktos substrate DIRECTLY as files (NO HTTP hop, no remote SDK, no MCP round-trip): SangdbResource (the unified sangdb multi-store substrate: Postgres + MySQL + SQLite + MongoDB + Valkey/Redis/Etcd + Meilisearch/ElasticSearch/OpenSearch + Qdrant/Weaviate/Milvus/Pinecone + SpiceDb/Neo4j/ArangoDB via LiveSource::from_str) + SangdbCoreResource (the chunk/object layer: transport::sync::s3::S3 for RustFS/Garage/Wasabi/AWS, native MQTT v3.1.1, read-only Garage SQLite) + lore runtime + conduit events/AOF + caretaker-forge + telos-policy (Cedar + OPA-via-regorus + AuthZed + GoRules) + telos-receipt + Claude/Codex local session JSONL. Plus RAM/Disk scratch. Agents touch every store with plain bash (cat/grep/cp/jq/pipes). Substrate-aligned: apeiron/hashtrinity/biota/transport replace reqwest/hyper/serde_json/bytes. A Rust take on the strukto-ai/mirage idea, adapted to the platform."
+description = "A unified virtual filesystem for AI agents that mounts the Ptyktos substrate DIRECTLY as files (NO HTTP hop, no remote SDK, no MCP round-trip): IotadbResource (the unified iotadb multi-store substrate: Postgres + MySQL + SQLite + MongoDB + Valkey/Redis/Etcd + Meilisearch/ElasticSearch/OpenSearch + Qdrant/Weaviate/Milvus/Pinecone + SpiceDb/Neo4j/ArangoDB via LiveSource::from_str) + IotadbCoreResource (the chunk/object layer: transport::sync::s3::S3 for RustFS/Garage/Wasabi/AWS, native MQTT v3.1.1, read-only Garage SQLite) + lore runtime + conduit events/AOF + caretaker-forge + telos-policy (Cedar + OPA-via-regorus + AuthZed + GoRules) + telos-receipt + Claude/Codex local session JSONL. Plus RAM/Disk scratch. Agents touch every store with plain bash (cat/grep/cp/jq/pipes). Substrate-aligned: apeiron/hashtrinity/biota/transport replace reqwest/hyper/serde_json/bytes. A Rust take on the strukto-ai/mirage idea, adapted to the platform."
 
 [dependencies]
 tokio = { workspace = true }
@@ -25,10 +25,6 @@ tar = { workspace = true }
 transport = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 object_store = { workspace = true, optional = true }
-# Ptyktos substrate-direct: the unified multi-store substrate. The Table re-export is
-# sangdb's content-addressed store; LiveSource::from_str dispatches <scheme>://<conn>
-# to the right backend adapter. agentvfs just forwards.
-sangdb = { workspace = true, optional = true }
 
 [features]
 default = ["disk"]
@@ -40,7 +36,7 @@ lakehouse = ["dep:transport"]   # mount the Iceberg lakehouse via Spice (cat .pa
 mem = ["dep:transport"]         # mount the `mem` memory layer as files (mem-server /list + /get) — real, read-only
 ferrousgate = ["dep:transport"] # mount the MCP tool catalog as files — stub
 artifacts = ["dep:transport"]    # mount conduit's Plannotator-compatible artifact server as files — real (via /v1/artifacts/*)
-sangdb = ["dep:sangdb"]         # the substrate-direct sangdb multi-store Resource (Postgres/MySQL/SQLite/MongoDB/Valkey/Meilisearch/Qdrant/SpiceDb + 12 more)
+iotadb = []                    # the substrate-direct iotadb multi-store Resource (Postgres/MySQL/SQLite/MongoDB/Valkey/Meilisearch/Qdrant/SpiceDb + 12 more)
 config = ["dep:toml"]           # parse a workspace mount-config TOML
 fuse = []                       # `agentvfs mount` — expose the workspace as a real FUSE fs (stub; needs `fuser`)
 mcp = []                        # expose the workspace as an MCP server (stub; needs `rmcp`)
