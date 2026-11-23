@@ -221,6 +221,18 @@ pub(crate) async fn shutdown_signal() {
 fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
     match spec.split_once(':') {
         None if spec == "ram" => Ok(Arc::new(RamResource::new())),
+        #[cfg(feature = "local_sessions")]
+        None if spec == "claude" => Ok(Arc::new(agentvfs::resources::ClaudeResource::new()?)),
+        #[cfg(feature = "local_sessions")]
+        None if spec == "codex" => Ok(Arc::new(agentvfs::resources::CodexResource::new()?)),
+        #[cfg(feature = "local_sessions")]
+        Some(("claude", root)) if !root.is_empty() => {
+            Ok(Arc::new(agentvfs::resources::ClaudeResource::from_root(root)))
+        }
+        #[cfg(feature = "local_sessions")]
+        Some(("codex", root)) if !root.is_empty() => {
+            Ok(Arc::new(agentvfs::resources::CodexResource::from_root(root)))
+        }
         #[cfg(feature = "disk")]
         Some(("disk", root)) => Ok(Arc::new(agentvfs::resources::DiskResource::new(root))),
         #[cfg(feature = "s3")]
@@ -288,6 +300,9 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
                 }
                 if cfg!(feature = "mem") {
                     hint.push_str(", `mem:<mem-server-url>` (e.g. `mem:http://mem-server:7785`)");
+                }
+                if cfg!(feature = "local_sessions") {
+                    hint.push_str(", `claude[:/session/root]`, `codex[:/session/root]`");
                 }
                 hint
             }

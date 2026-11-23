@@ -1,0 +1,25 @@
+name: local session compatibility
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  local-sessions:
+    name: Local sessions (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.96.1
+          components: clippy
+      - name: Local session library and real CLI tests
+        run: cargo test --locked --workspace --no-default-features --features disk,local_sessions,mem
+      - name: Local session lint gate
+        run: cargo clippy --locked --workspace --all-targets --no-default-features --features disk,local_sessions,mem -- -D warnings

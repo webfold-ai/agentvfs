@@ -21,6 +21,11 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use std::collections::BTreeMap;
 
+#[cfg(feature = "local_sessions")]
+mod local_sessions;
+#[cfg(feature = "local_sessions")]
+pub use local_sessions::{ClaudeResource, CodexResource};
+
 // ── RamResource ─────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
@@ -1041,7 +1046,7 @@ mod mem {
     /// resolution), not a file write. The `Caller`'s `token` is forwarded as `Authorization: Bearer`
     /// — confused-deputy stop: when mem-server is fronted by ferrousgate, that's the per-caller authz.
     pub struct MemResource {
-        http: reqwest::Client,
+        http: transport::http_client::Client,
         mem_url: String,
     }
 
@@ -1076,11 +1081,8 @@ mod mem {
 
     impl MemResource {
         pub fn new(mem_url: impl Into<String>) -> Self {
-            // Builder is infallible here (no custom TLS roots etc.); fall back to the default client.
-            let http = reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .build()
-                .unwrap_or_default();
+            // Never redirect a caller's bearer to another endpoint.
+            let http = transport::http_client::Client::builder().redirect(false).build();
             Self {
                 http,
                 mem_url: mem_url.into(),
@@ -1098,19 +1100,21 @@ mod mem {
                 self.mem_url.trim_end_matches('/'),
                 path.trim_start_matches('/')
             );
-            let mut req = self.http.post(&url).json(body);
+            let mut req = self.http.post(&url)
+                .header("User-Agent", USER_AGENT)
+                .header("Content-Type", "application/json")
+                .body(serde_json::to_vec(body)?);
             if let Some(t) = caller.token.as_deref().filter(|t| !t.is_empty()) {
-                req = req.bearer_auth(t);
+                req = req.header("Authorization", format!("Bearer {t}"));
             }
-            let resp = req.send().await.with_context(|| format!("POST {url}"))?;
+            let resp = req.send().await.context("mem-server request failed")?;
             let status = resp.status();
             if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                anyhow::bail!("mem-server {url} returned {status}: {}", body.trim());
+                // Upstream error bodies may contain private memory or credentials.
+                anyhow::bail!("mem-server returned {status}");
             }
-            resp.json::<R>()
-                .await
-                .with_context(|| format!("parsing JSON from {url}"))
+            serde_json::from_slice::<R>(&resp.bytes().await)
+                .context("parsing mem-server JSON response")
         }
 
         async fn list_items(
