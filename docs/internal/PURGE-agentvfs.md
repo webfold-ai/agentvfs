@@ -1,8 +1,8 @@
 # History purge for agentvfs (instructions for the owner)
 
-Not legal advice. **Nothing in this file has been applied to the remote.** The rewrite below was run only in a
-local mirror clone made on 2026-11-29. Rewriting and force-pushing a remote is an owner action. Review the result
-before using it. **Delete this file before the repository is made public**: it lists internal paths.
+Internal notes, not product documentation. **Nothing in this file has been applied to the remote.** The rewrite below
+was run only in a local mirror clone made on 2026-11-29. Rewriting and force-pushing a remote is an owner action.
+The repo-root `.harness/` files named below are not in the current tree or in the history visible in this clone.
 
 ## What the rewrite removes
 
@@ -63,7 +63,7 @@ Personal-email and private-org-link rows are omitted here (author emails and lin
 
 - `Cargo.toml`: agent-harness-text home-path
 - `crates/agentvfs/src/resources/local_sessions.rs`: agent-harness-text
-- `crates/agentvfs/src/resources/sangdb_resource.rs`: internal-domain
+- `crates/agentvfs/src/resources/iotadb_resource.rs`: internal-domain
 - `crates/agentvfs/tests/local_sessions.rs`: agent-harness-text
 - `docs/local-session-wiring.md`: home-path
 - `.gitignore`: agent-harness-text

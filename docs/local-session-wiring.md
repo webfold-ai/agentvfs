@@ -31,7 +31,7 @@ folder walker cannot read them directly until the source-read seam is connected.
 
 ## Dependencies
 
-The dependencies are Git revisions of `webfold-ai/iotadb` and `webfold-ai/transport` (formerly `Ptyktos/transport`) (see `Cargo.toml` and `Cargo.lock`),
+The dependencies are Git revisions of `webfold-ai/iotadb` and `webfold-ai/transport` (see `Cargo.toml` and `Cargo.lock`),
 not host paths, so a clean checkout builds. Unrelated substrate features were not certified against these pins.
 
 ## The existing remote `mem` resource
@@ -107,4 +107,4 @@ Windows 133191368796 and Ubuntu 133191368352 have the same billing annotation).
   referencing `reqwest` without declaring it. Use the selected features above;
   do not treat this as an all-features clean-build claim.
 - macOS/Windows runtime validation and live mem-server authentication remain
-  unverified until those gates actually run.
+  untested until those gates run.

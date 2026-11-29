@@ -1,8 +1,8 @@
 # Third-party dependency licences
 
-Generated from `cargo metadata --locked` over the whole dependency graph of this workspace (all features, all targets). Licence strings are the `license` field each crate declares; they have not been independently verified against the crates' LICENSE files. Not legal advice.
+Generated from `cargo metadata --locked` over the whole dependency graph of this workspace (all features, all targets). Licence strings are the `license` field each crate declares.
 
-Flagged for review (copyleft alternative or non-permissive term present):
+Crates whose licence expression offers a copyleft alternative (each also offers MIT or Apache-2.0):
 
 - r-efi 5.3.0: MIT OR Apache-2.0 OR LGPL-2.1-or-later
 - r-efi 6.0.0: MIT OR Apache-2.0 OR LGPL-2.1-or-later

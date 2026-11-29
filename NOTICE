@@ -1,5 +1,5 @@
 agentvfs
-Copyright 2026 the agentvfs authors (see `authors` in Cargo.toml).
+Copyright <<COPYRIGHT HOLDER AND YEAR - owner to confirm>>
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
@@ -8,4 +8,4 @@ This is a preview build of research code. It is not published to crates.io.
 Third-party code: no third-party source is vendored in this repository. Dependencies are
 fetched by Cargo at build time under their own licences; see THIRD-PARTY-LICENSES.md.
 The design idea of a unified virtual filesystem for agents follows strukto-ai/mirage
-(Apache-2.0, https://github.com/strukto-ai/mirage); see ATTRIBUTION.md for what was and was not copied.
+(Apache-2.0, https://github.com/strukto-ai/mirage); see ATTRIBUTION.md.
