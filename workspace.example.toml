@@ -5,7 +5,7 @@
 
 [mounts]
 "/work" = "ram"
-"/repo" = "disk:/home/ctown/projects/twn-group"
+"/repo" = "disk:/home/user/projects/example"
 # "/s3"     = "s3:http://rustfs:9000/lakehouse"             # needs --features s3
 # "/github" = "github:sanguinehost/agentvfs@main"           # needs --features github
 # "/lake"   = "lakehouse:http://spiced:8090"                # needs --features lakehouse
