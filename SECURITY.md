@@ -5,6 +5,7 @@ versions and no security SLA; reports are handled on a best-effort basis.
 
 ## Reporting a vulnerability
 
+Contact: `security@webfold.ai`, or use GitHub private vulnerability reporting as described below.
 Please do not open a public issue for a suspected vulnerability. Use GitHub's private vulnerability
 reporting for this repository (the **Security** tab, then **Report a vulnerability**). Include the
 affected commit, a minimal reproduction and the impact you expect.
