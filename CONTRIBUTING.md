@@ -10,3 +10,10 @@ stability guarantee and review may be slow.
   (Apache-2.0), as stated in section 5 of the Apache License 2.0.
 - Do not include secrets, credentials, private hostnames or personal data in commits, issues or test fixtures.
 - Report security problems privately; see `SECURITY.md`.
+
+## Agent harness
+
+This repository carries no `.harness/` files. Agents working here use the keyed per-task harness:
+`telos-harness` (from `telos`) generates one per task id and repository, stores it outside the repository,
+and is federated by `conduit` and installed by `webfold-wizard`. Run `telos-hook harness generate "<task>"
+--task-id <id>` before editing and `telos-hook harness verify` after each step.

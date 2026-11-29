@@ -47,6 +47,5 @@ reachable at run time. Dependency licences are listed in
 
 ## Licence and attribution
 
-Apache-2.0, see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Prior work this design draws on, and what
-was and was not copied, is listed in [`ATTRIBUTION.md`](ATTRIBUTION.md). Security reports:
+Apache-2.0, see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Prior work this design draws on is listed in [`ATTRIBUTION.md`](ATTRIBUTION.md). Security reports:
 [`SECURITY.md`](SECURITY.md). Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md).

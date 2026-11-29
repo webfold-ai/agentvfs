@@ -11,7 +11,7 @@
 //! `snapshot` / `restore` / `clone`.
 //!
 //! A Rust take on the idea behind **[strukto-ai/mirage](https://github.com/strukto-ai/mirage)**
-//! (Apache-2.0) — a clean-room reimplementation of the concept, adapted to this platform.
+//! (Apache-2.0) — implemented in this repository from the published description of the concept.
 //!
 //! Layout: [`Workspace`] = the mount table + path resolution + `execute(cmdline)`; the
 //! [`Resource`] trait (a backend that presents as a subtree) lives here too; the command
