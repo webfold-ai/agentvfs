@@ -5,7 +5,7 @@ What this repository draws on, and what it copied. Dependencies and their licenc
 
 | # | What | Source | Licence | How it was done |
 |---|------|--------|---------|-----------------|
-| 1 | Concept: a unified virtual filesystem and shell for agents; the `RamResource` name and shape | [strukto-ai/mirage](https://github.com/strukto-ai/mirage) | Apache-2.0 (licence file observed on GitHub, 2026-11-29) | Implemented in this repository from the published description of the idea. The source comments (`crates/agentvfs/src/lib.rs`, `resources.rs`) say "implemented ... from the published description of the concept" and "mirrors Mirage's RAMResource". Upstream is Apache-2.0; its licence and attribution are retained in `NOTICE`. See [`CLEANROOM.md`](CLEANROOM.md). |
+| 1 | Concept: a unified virtual filesystem and shell for agents; the `RamResource` name and shape | [strukto-ai/mirage](https://github.com/strukto-ai/mirage) | Apache-2.0 (licence file observed on GitHub, 2026-11-29) | Implemented in this repository from the published description of the idea. The source comments (`crates/agentvfs/src/lib.rs`, `resources.rs`) say "implemented ... from the published description of the concept" and "mirrors Mirage's RAMResource". Upstream is Apache-2.0; its licence and attribution are retained in `NOTICE`. |
 | 2 | `.cargo/audit.toml` | Header comment in the file: copied from another in-house project, then rewritten for this cargo-audit | In-house, same owner | Configuration only |
 | 3 | Shell semantics (pipes, redirects, globs, quoting) | POSIX / bash behaviour | n/a (specification) | Implemented from the specification |
 
