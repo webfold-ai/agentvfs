@@ -2,42 +2,11 @@
 resolver = "2"
 members = ["crates/*"]
 # crates:
-#   agentvfs      — the library: Workspace (mount table + path resolution), the Resource trait
-#                   (a backend that presents as a subtree), the Command/registry layer (bash-subset
-#                   builtins + user commands + per-(resource,filetype) overrides), a tiny pipeline
-#                   interpreter (`cmd | cmd > path` + globs), snapshot/restore, the dispatcher+cache.
+#   agentvfs      - the library: Workspace (mount table + path resolution), the Resource trait, the command
+#                   registry and a small pipeline interpreter, snapshot/restore.
+#   agentvfs-cli  - `agentvfs run`, `info`, `serve`; `mount`/`snapshot`/`restore` are stubs.
 #
-#                   HEADLINE: Substrate-direct resources mount the Ptyktos substrate DIRECTLY as
-#                   files (no HTTP hop, no remote SDK, no MCP round-trip). The substrate is one
-#                   thing, not many: iotadb is the unified multi-store (the crate that used to be
-#                   called kleis / sangorm; iotadb::ontology is a submodule of it); lore is the runtime
-#                   on top of iotadb; conduit is the events/AOF substrate (formerly ferrousgate);
-#                   caretaker-forge / -policy and telos-receipt wrap the rest. The Spice / OpenDAL /
-#                   Ferrousgate resources have been folded into the substrate-direct path.
-#
-#                   Resources:
-#                     - IotadbResource        — iotadb multi-store (SQLite + PSQL + kvlog + Redis +
-#                                              Kafka + MQTT + ClickHouse + S3 + Git + HuggingFace
-#                                              Hub + 40+ more, under one ontology)
-#                     - LoreResource          — lore (LoreLake) runtime on top of iotadb
-#                     - ConduitResource       — conduit AOF (formerly ferrousgate)
-#                     - CaretakerForgeResource — caretaker-forge (GitHub/GitLab/Gitea) state
-#                     - CaretakerPolicyResource — caretaker-policy Cedar decisions
-#                     - TeloReceiptsResource  — telos-receipt DecisionReceipt
-#                     - ClaudeResource / CodexResource — local session JSONL
-#                       (`~/.claude/projects/**/*.jsonl`, `~/.codex/sessions/rollout-*.jsonl`)
-#
-#                   Plus a single RemoteHttpResource for off-host data; legacy LakehouseResource /
-#                   OpendalResource / FerrousgateResource kept as stubs.
-#
-#   agentvfs-cli  — `agentvfs run '<cmdline>'`, `mount <path>` (FUSE), `snapshot`/`restore`, against a
-#                   workspace config TOML (mountpoint -> resource).
-#
-# A Rust take on the idea behind strukto-ai/mirage (Apache-2.0) — a unified VFS for agents — adapted
-# to this platform (Hermes/Temporal + Claude Code). The substrate-direct path is the headline because
-# Ptyktos substrate identity (hashtrinity::Table rows, apeiron::Map entries) survives the mount
-# bit-for-bit: what the agent reads through bash is what the substrate wrote, with no serde or HTTP
-# layer in between.
+# The concept follows strukto-ai/mirage (Apache-2.0); see ATTRIBUTION.md.
 
 [workspace.package]
 edition = "2021"
@@ -65,8 +34,8 @@ glob = "0.3"
 tar = "0.4"
 clap = { version = "4", features = ["derive", "env"] }
 # feature-gated backends (kept out of the default build):
-# This ecosystem's own native HTTP client (replacing `reqwest`) — GitHub/Lakehouse/Mem/Ferrousgate
-# all talk HTTP through this, not a generic crate. See `crates/agentvfs/src/resources.rs`.
+# HTTP client used by the github/lakehouse/mem/ferrousgate features
+# (see `crates/agentvfs/src/resources.rs`).
 transport = { git = "https://github.com/Ptyktos/transport", rev = "c8a6e7822ded9a24e30ffc9deac2427eac084076", default-features = false, features = ["native"] }
 # S3-compatible object store (RustFS / R2 / Wasabi / SeaweedFS / AWS) — for the `s3` feature.
 object_store = { version = "0.14", features = ["aws"] }

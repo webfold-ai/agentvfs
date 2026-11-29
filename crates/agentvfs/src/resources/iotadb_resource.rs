@@ -1,4 +1,4 @@
-//! `IotadbResource` — the substrate-direct mount of the Ptyktos `iotadb` multi-store.
+//! `IotadbResource` — a mount of an iotadb multi-store (feature `iotadb`).
 //!
 //! The agentvfs headline is "mount the substrate DIRECTLY as files". This resource is
 //! what that looks like for `iotadb` (the unified multi-store substrate, formerly

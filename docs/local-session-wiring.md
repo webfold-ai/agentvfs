@@ -31,7 +31,7 @@ folder walker cannot read them directly until the source-read seam is connected.
 
 ## Dependencies
 
-The dependencies are Git revisions of `webfold-ai/iotadb` and `Ptyktos/transport` (see `Cargo.toml` and `Cargo.lock`),
+The dependencies are Git revisions of `webfold-ai/iotadb` and `webfold-ai/transport` (formerly `Ptyktos/transport`) (see `Cargo.toml` and `Cargo.lock`),
 not host paths, so a clean checkout builds. Unrelated substrate features were not certified against these pins.
 
 ## The existing remote `mem` resource
