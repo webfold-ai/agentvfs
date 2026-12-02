@@ -21,6 +21,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
+ "telos-shell",
  "tokio",
  "toml",
  "tracing",
@@ -2052,6 +2053,11 @@ dependencies = [
  "libc",
  "xattr",
 ]
+
+[[package]]
+name = "telos-shell"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/telos?rev=cbde341e7345ab420b35a7ca040bf1a5e290f06f#cbde341e7345ab420b35a7ca040bf1a5e290f06f"
 
 [[package]]
 name = "thiserror"
