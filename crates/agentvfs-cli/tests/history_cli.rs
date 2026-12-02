@@ -181,6 +181,70 @@ fn ordinary_cli_persists_forks_and_reopens_selected_versions() {
     )
     .status
     .success());
+    #[cfg(unix)]
+    {
+        std::fs::write(root.join("source/unrelated"), "preserve me").unwrap();
+        let current: Value = serde_json::from_slice(&success(run(
+            &root,
+            &[
+                "seal",
+                "--mount",
+                "/work",
+                "--ref-name",
+                "fixture/current",
+                "--operation-id",
+                "current-1",
+            ],
+        )))
+        .unwrap();
+        let recovered: Value = serde_json::from_slice(&success(run(
+            &root,
+            &[
+                "recover",
+                "--version",
+                version,
+                "--snapshot-id",
+                id,
+                "--expected-current-id",
+                current["snapshot_id"].as_str().unwrap(),
+                "--operation-id",
+                "disk-1",
+                "--path",
+                "/dirty",
+                "--path",
+                "/ignored",
+            ],
+        )))
+        .unwrap();
+        assert_eq!(recovered["semantics"], "disk-overlay-v1");
+        assert_eq!(recovered["files"], 2);
+        assert_eq!(
+            std::fs::read(root.join("source/dirty")).unwrap(),
+            b"dirty-before"
+        );
+        assert_eq!(
+            std::fs::read(root.join("source/ignored")).unwrap(),
+            b"synthetic cache"
+        );
+        assert_eq!(
+            std::fs::read(root.join("source/unrelated")).unwrap(),
+            b"preserve me"
+        );
+        assert_eq!(
+            success(run(
+                &root,
+                &[
+                    "run",
+                    "--version",
+                    recovered["preimage_version"].as_str().unwrap(),
+                    "--snapshot-id",
+                    recovered["preimage_id"].as_str().unwrap(),
+                    "cat /work/dirty"
+                ]
+            )),
+            b"dirty-after"
+        );
+    }
     assert!(!run(
         &root,
         &[

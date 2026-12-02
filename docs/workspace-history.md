@@ -89,6 +89,64 @@ The history store must be outside every configured disk capture root.
   restart, persist the selected image and remount it through the API/CLI above. Clients requiring
   host path or metadata fidelity must refuse this logical mode, not silently substitute it.
 
+## Durable selected-path disk recovery (separate API/receipt)
+
+The Unix `native-history` + `disk` profile additionally exposes:
+
+```rust,ignore
+use agentvfs::history::native::recovery::{DiskRecoveryRequest, DiskRecoveryReceipt};
+let request = DiskRecoveryRequest {
+    operation_id, target_version, snapshot_id, expected_current_id,
+    paths: vec![VPath::new("/dirty"), VPath::new("/ignored")],
+};
+let receipt: DiskRecoveryReceipt = history.recover_disk(&workspace, &request).await?;
+let status = history.disk_recovery_status(&workspace, &VPath::new("/work"), &request.operation_id).await?;
+```
+
+This receipt says **`semantics: disk-overlay-v1`**, not logical mount rewind. It includes the
+native target version/ID, automatic durable preimage version/ID, selected paths, file count and
+byte count. The host supplies an authorized DiskResource; RAM/remote mounts refuse. Caller and
+nested mount boundaries must match the saved image. A canonical host root + device/inode binds
+the prepared journal to the mounted directory; the native lake must be disjoint from that root.
+Telos must continue holding its task/tenant edit fence across recovery.
+
+On first prepare, the expected current seal must match and every selected path must exist in the
+snapshot and pass type/parent preflight. The automatic preimage is persisted through native
+iotaDB, then a native codeface recovery plan is sealed BEFORE any host change. Selected regular
+files are written to operation-owned, create-new temporary siblings (mode 0600), fsynced,
+renamed over the selected target and followed by parent-directory fsync. Empty selected
+directories are created. All selected bytes are verified before native completion is sealed.
+
+A process killed before completion leaves a prepared plan. Reopening the native lake and
+resupplying the exact request checks each selected path against its preimage and its intended
+result. A third value reports the conflicting path before the retry writes any files. Different
+inputs under that operation ID refuse. `disk_recovery_status` distinguishes prepared/completed
+without replaying writes. Completed replay returns its historical receipt and does not overwrite
+subsequent independent edits. Failures can leave a partial overlay, never a false all-tree
+atomicity claim; pending state and the preimage remain available for resolution.
+
+**Scope:** selected logical regular-file bytes/empty directories, with quiescent writers on a
+case-sensitive local Unix filesystem (tested on Linux). There are NO deletions: excluded,
+managed-mount and unrelated files remain untouched. File/directory type changes, symlinks and
+hardlinks refuse. Host modes/xattrs/ownership/timestamps, staged Git-index semantics and live
+DB consistency are not preserved; new/replaced files are mode 0600. This is not full-tree host
+rewind, nor defense against hostile concurrent path renames. Keep these fidelity limits visible.
+
+CLI (same `managed-history` profile):
+
+```sh
+agentvfs --mount /work=disk:/owned/synthetic-source history --store /owned/synthetic-lake recover \
+  --version VERSION --snapshot-id SNAPSHOT_ID --expected-current-id CURRENT_ID \
+  --operation-id recovery-1 --path /dirty --path /ignored
+```
+
+`tests/disk_recovery.rs` measures a real SIGKILL (signal 9) after the first fsync+rename, then
+resumes from another OS process. It restores 2 files/31 bytes (including ignored synthetic bytes)
+and an empty directory, preserves excluded/unrelated/managed physical files, verifies the durable
+preimage, pending/completed queries, stale-ID refusal and changed-input/completed-replay controls.
+Two top-level tests passed, including the child entry point; the parent drives both killed and
+resumed OS processes. The earlier logical-fork test evidence is unchanged, not a new result.
+
 ## Native reuse and measured integration finding
 
 Actual dependency: `webfold-ai/iotadb` default branch pin
@@ -135,8 +193,8 @@ and symlink refusal. Fixtures live under this worktree's ignored `target/`, neve
 
 ## Staged remainder (item 139 remains open)
 
-1. Durable owned-host materialization/rewind, capture-plan grants bound to scope/head, quiescence
-   proof and truthful host metadata contract; disk-safe refusal remains the current boundary.
+1. Full-tree owned-host materialization/rewind beyond the delivered selected-path disk overlay,
+   capture-plan grants bound to scope/head, quiescence proof and host metadata fidelity/refusal.
 2. Watch and turn-end sealing, attribution, independent shared timelines and resumable events.
 3. Native per-file codeface trees; checked three-way merge/conflicts/preview. Telos owns claims
    and command verification authority; do not use last-write-wins whole-lake merges.

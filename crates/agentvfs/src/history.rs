@@ -242,6 +242,10 @@ impl Workspace {
 /// The caller owns durable flush/transaction and Telos task/tenant/ref authority.
 #[cfg(feature = "native-history")]
 pub mod native {
+    /// Policy-selected durable disk overlay recovery; distinct from logical RAM rewind.
+    #[cfg(all(feature = "disk", unix))]
+    pub mod recovery;
+
     use super::{Result, SealedSnapshot};
     use iotadb_native::{codeface, Lorelake, Note};
     use serde::{Deserialize, Serialize};

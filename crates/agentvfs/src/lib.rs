@@ -204,6 +204,12 @@ pub trait Resource: Send + Sync {
         false
     }
 
+    /// Host-authorized local disk recovery boundary. Other backends refuse by default.
+    /// Returning a path is not a caller grant; the mounted resource's owner selects it.
+    fn disk_recovery_root(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     /// Capture logical bytes/directories, refusing unsupported filesystem nodes.
     /// The default refuses even if a legacy tar snapshot was allowed.
     async fn capture_logical(

@@ -85,6 +85,21 @@ enum Cmd {
 #[cfg(feature = "managed-history")]
 #[derive(Subcommand)]
 enum HistoryAction {
+    /// Durably recover selected paths into the authorized disk mount, preserving other files.
+    /// Unix logical-byte overlay only, not full-tree or metadata rewind; resumes exact requests.
+    #[cfg(unix)]
+    Recover {
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        snapshot_id: String,
+        #[arg(long)]
+        expected_current_id: String,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long = "path", required = true)]
+        paths: Vec<String>,
+    },
     /// Seal a configured local scratch mount and persist a checked, idempotent version.
     Seal {
         #[arg(long)]
@@ -191,6 +206,13 @@ async fn run(cli: Cli) -> Result<()> {
             }
             let mut history = DurableHistory::open(&store)?;
             match action {
+                #[cfg(unix)]
+                HistoryAction::Recover { version, snapshot_id, expected_current_id, operation_id, paths } => {
+                    use agentvfs::history::native::recovery::DiskRecoveryRequest;
+                    let request = DiskRecoveryRequest { operation_id, target_version: version, snapshot_id, expected_current_id, paths: paths.iter().map(|p| VPath::new(p)).collect() };
+                    let receipt = history.recover_disk(&ws, &request).await?;
+                    writeln!(std::io::stdout(), "{}", serde_json::to_string(&receipt)?)?;
+                }
                 HistoryAction::Seal { mount, ref_name, expected_ref, operation_id, exclude, require_host_metadata } => {
                     let policy = CapturePolicy { exclude: exclude.iter().map(|p| VPath::new(p)).collect(), require_host_metadata };
                     let snapshot = ws.seal(&VPath::new(&mount), &policy).await?;

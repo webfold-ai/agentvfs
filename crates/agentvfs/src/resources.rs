@@ -300,6 +300,10 @@ mod disk {
             true
         }
 
+        fn disk_recovery_root(&self) -> Option<&Path> {
+            Some(&self.root)
+        }
+
         async fn capture_logical(
             &self,
             exclude: &[VPath],
