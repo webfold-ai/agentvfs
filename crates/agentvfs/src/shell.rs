@@ -373,7 +373,21 @@ pub(crate) mod builtins {
             _stdin: Bytes,
             _ctx: &CommandCtx<'_>,
         ) -> Result<Bytes> {
-            Ok(Bytes::from(format!("{}\n", args.join(" "))))
+            let mut newline = true;
+            let mut words = args;
+            while let Some((flag, rest)) = words.split_first() {
+                match flag.as_str() {
+                    "-n" => newline = false,
+                    "-E" => {}
+                    _ => break,
+                }
+                words = rest;
+            }
+            let mut output = words.join(" ");
+            if newline {
+                output.push('\n');
+            }
+            Ok(Bytes::from(output))
         }
     }
 

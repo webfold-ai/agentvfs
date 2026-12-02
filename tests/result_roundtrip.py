@@ -115,5 +115,22 @@ def run(binary):
         print("binary pages=256+256; overwrite=422; mount override=403; foreign bearer=401; separate workspace=404")
 
 
+def compare_strands_shell(binary):
+    fixtures = Path(__file__).parent / "fixtures" / "strands-shell"
+    for name in ("echo_n_flag", "echo_plain_keeps_new_escapes_literal", "redirect_digit_word"):
+        with tempfile.TemporaryDirectory() as workspace:
+            stdout = bytearray()
+            for line in (fixtures / (name + ".sh")).read_text().splitlines():
+                completed = subprocess.run([binary, "--mount", f"/=disk:{workspace}", "run", line],
+                                           env={**os.environ, "RUST_LOG": "off"},
+                                           capture_output=True, timeout=5, check=True)
+                assert not completed.stderr, (name, completed.stderr)
+                stdout.extend(completed.stdout)
+            expected = (fixtures / (name + ".expected")).read_bytes()
+            assert expected == b"status: 0\nstderr: empty\n--- stdout\n" + stdout, (name, stdout)
+            print(f"Strands Shell fixture {name}: stdout exact ({len(stdout)} bytes), stderr empty, exit 0")
+
+
 if __name__ == "__main__":
     run(sys.argv[1])
+    compare_strands_shell(sys.argv[1])
