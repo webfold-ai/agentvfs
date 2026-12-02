@@ -78,7 +78,6 @@ async fn main() -> Result<()> {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-
     let mut mounts = BTreeMap::new();
     // 1. config file (if any) — `[mounts]` of `"/path" = "<spec>"`.
     #[cfg(feature = "config")]
@@ -94,9 +93,7 @@ async fn run(cli: Cli) -> Result<()> {
     }
     // 2. --mount flags on top (override a config mount on the same path).
     for m in &cli.mounts {
-        let (at, spec) = m
-            .split_once('=')
-            .context("bad --mount (want PATH=SPEC)")?;
+        let (at, spec) = m.split_once('=').context("bad --mount (want PATH=SPEC)")?;
         mounts.insert(at.to_string(), spec.to_string());
     }
 
@@ -221,7 +218,7 @@ fn build_workspace(mounts: &BTreeMap<String, String>) -> Result<Workspace> {
         return Ok(ws.mount("/", Arc::new(RamResource::new())));
     }
     for (at, spec) in mounts {
-        let resource = build_resource(spec).map_err(|_| anyhow::anyhow!("invalid resource at configured mount"))?;
+        let resource = build_resource(spec)?;
         ws = ws.mount(at, resource);
     }
     Ok(ws)
@@ -285,7 +282,7 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
             Ok(Arc::new(agentvfs::resources::ArtifactsResource::new(base, token)))
         }
         _ => anyhow::bail!(
-            "unknown mount spec `{spec}` — supported in this build: `ram`{}; see the README.",
+            "unknown mount spec — supported in this build: `ram`{}; see the README.",
             {
                 let mut hint = String::new();
                 if cfg!(feature = "disk") {

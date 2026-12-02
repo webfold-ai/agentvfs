@@ -68,14 +68,20 @@ pub async fn run(port: u16, fixed_mounts: Option<BTreeMap<String, String>>) -> R
     let token = std::env::var("AGENTVFS_HTTP_TOKEN")
         .ok()
         .filter(|s| !s.is_empty());
-    anyhow::ensure!(fixed_mounts.is_none() || token.is_some(), "fixed mounts require authenticated orchestration");
+    anyhow::ensure!(
+        fixed_mounts.is_none() || token.is_some(),
+        "fixed mounts require authenticated orchestration"
+    );
     if token.is_none() {
         tracing::warn!("AGENTVFS_HTTP_TOKEN not set — accepting all /execute requests (DEV ONLY; set it in production)");
     }
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/execute", post(execute))
-        .with_state(AppState { token, fixed_mounts: fixed_mounts.map(Arc::new) });
+        .with_state(AppState {
+            token,
+            fixed_mounts: fixed_mounts.map(Arc::new),
+        });
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await
         .with_context(|| format!("binding 0.0.0.0:{port}"))?;
@@ -142,25 +148,33 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn fixed_workspace_authenticates_before_rejecting_mount_overrides() -> anyhow::Result<()> {
+    async fn fixed_workspace_authenticates_before_rejecting_mount_overrides() -> anyhow::Result<()>
+    {
         let state = AppState {
             token: Some("fixture".into()),
             fixed_mounts: Some(Arc::new(BTreeMap::new())),
         };
-        let request = || Json(ExecuteRequest {
-            mounts: BTreeMap::from([("/extra".into(), "ram".into())]),
-            cmdline: "echo ok".into(),
-            caller: None,
-        });
+        let request = || {
+            Json(ExecuteRequest {
+                mounts: BTreeMap::from([("/extra".into(), "ram".into())]),
+                cmdline: "echo ok".into(),
+                caller: None,
+            })
+        };
         let mut headers = HeaderMap::new();
         let result = execute(State(state.clone()), headers.clone(), request()).await;
         assert!(matches!(result, Err((StatusCode::UNAUTHORIZED, _))));
-        headers.insert(axum::http::header::AUTHORIZATION, axum::http::HeaderValue::from_static("Bearer fixture"));
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer fixture"),
+        );
         let result = execute(State(state.clone()), headers.clone(), request()).await;
         assert!(matches!(result, Err((StatusCode::FORBIDDEN, _))));
         let mut accepted = request();
         accepted.0.mounts.clear();
-        let result = execute(State(state), headers, accepted).await.map_err(|(status, _)| anyhow::anyhow!("expected success, got {status}"))?;
+        let result = execute(State(state), headers, accepted)
+            .await
+            .map_err(|(status, _)| anyhow::anyhow!("expected success, got {status}"))?;
         assert_eq!(result.0.stdout.trim_end(), "ok");
         Ok(())
     }

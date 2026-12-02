@@ -401,7 +401,9 @@ pub(crate) mod builtins {
             let [path, offset, limit] = args else {
                 anyhow::bail!("usage: page PATH OFFSET BYTE_COUNT");
             };
-            ctx.ws.read_page(&VPath::new(path), offset.parse()?, limit.parse()?).await
+            ctx.ws
+                .read_page(&VPath::new(path), offset.parse()?, limit.parse()?)
+                .await
         }
     }
 

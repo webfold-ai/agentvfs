@@ -105,9 +105,17 @@ impl Resource for RamResource {
             None => anyhow::bail!("{}: no such file", path.as_str()),
         }
     }
-    async fn read_page(&self, path: &VPath, caller: &Caller, offset: u64, limit: usize) -> Result<Bytes> {
+    async fn read_page(
+        &self,
+        path: &VPath,
+        caller: &Caller,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Bytes> {
         let bytes = self.read(path, caller).await?;
-        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(bytes.len());
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
         Ok(bytes.slice(start..start.saturating_add(limit).min(bytes.len())))
     }
     async fn list(&self, path: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
@@ -288,7 +296,13 @@ mod disk {
         async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
             Ok(Bytes::from(tokio::fs::read(self.host(p)).await?))
         }
-        async fn read_page(&self, p: &VPath, _c: &Caller, offset: u64, limit: usize) -> Result<Bytes> {
+        async fn read_page(
+            &self,
+            p: &VPath,
+            _c: &Caller,
+            offset: u64,
+            limit: usize,
+        ) -> Result<Bytes> {
             use tokio::io::{AsyncReadExt, AsyncSeekExt};
             let mut file = tokio::fs::File::open(self.host(p)).await?;
             anyhow::ensure!(file.metadata().await?.is_file(), "expected a regular file");
