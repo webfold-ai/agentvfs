@@ -197,25 +197,38 @@ fn ordinary_cli_persists_forks_and_reopens_selected_versions() {
             ],
         )))
         .unwrap();
-        let recovered: Value = serde_json::from_slice(&success(run(
-            &root,
-            &[
-                "recover",
-                "--version",
-                version,
-                "--snapshot-id",
-                id,
-                "--expected-current-id",
-                current["snapshot_id"].as_str().unwrap(),
-                "--operation-id",
-                "disk-1",
-                "--path",
-                "/dirty",
-                "--path",
-                "/ignored",
-            ],
-        )))
-        .unwrap();
+        let restore = [
+            "recover",
+            "--version",
+            version,
+            "--snapshot-id",
+            id,
+            "--expected-current-id",
+            current["snapshot_id"].as_str().unwrap(),
+            "--operation-id",
+            "disk-1",
+            "--path",
+            "/dirty",
+            "--path",
+            "/ignored",
+        ];
+        let mut dry_run = restore.to_vec();
+        dry_run.push("--dry-run");
+        let preview: Value = serde_json::from_slice(&success(run(&root, &dry_run))).unwrap();
+        assert_eq!(preview["current_id"], current["snapshot_id"]);
+        assert_eq!(
+            preview["files_to_write"],
+            serde_json::json!(["/dirty", "/ignored"])
+        );
+        assert_eq!(preview["changed_files"], serde_json::json!(["/dirty"]));
+        assert_eq!(
+            std::fs::read(root.join("source/dirty")).unwrap(),
+            b"dirty-after"
+        );
+        let mut stale = dry_run.clone();
+        stale[6] = "stale-seal";
+        assert!(!run(&root, &stale).status.success());
+        let recovered: Value = serde_json::from_slice(&success(run(&root, &restore))).unwrap();
         assert_eq!(recovered["semantics"], "disk-overlay-v1");
         assert_eq!(recovered["files"], 2);
         assert_eq!(

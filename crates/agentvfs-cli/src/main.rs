@@ -99,6 +99,9 @@ enum HistoryAction {
         operation_id: String,
         #[arg(long = "path", required = true)]
         paths: Vec<String>,
+        /// List files to write and directories to create without applying the overlay.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Seal a configured local scratch mount and persist a checked, idempotent version.
     Seal {
@@ -207,11 +210,28 @@ async fn run(cli: Cli) -> Result<()> {
             let mut history = DurableHistory::open(&store)?;
             match action {
                 #[cfg(unix)]
-                HistoryAction::Recover { version, snapshot_id, expected_current_id, operation_id, paths } => {
+                HistoryAction::Recover {
+                    version,
+                    snapshot_id,
+                    expected_current_id,
+                    operation_id,
+                    paths,
+                    dry_run,
+                } => {
                     use agentvfs::history::native::recovery::DiskRecoveryRequest;
-                    let request = DiskRecoveryRequest { operation_id, target_version: version, snapshot_id, expected_current_id, paths: paths.iter().map(|p| VPath::new(p)).collect() };
-                    let receipt = history.recover_disk(&ws, &request).await?;
-                    writeln!(std::io::stdout(), "{}", serde_json::to_string(&receipt)?)?;
+                    let request = DiskRecoveryRequest {
+                        operation_id,
+                        target_version: version,
+                        snapshot_id,
+                        expected_current_id,
+                        paths: paths.iter().map(|p| VPath::new(p)).collect(),
+                    };
+                    let result = if dry_run {
+                        serde_json::to_string(&history.preview_disk_recovery(&ws, &request).await?)?
+                    } else {
+                        serde_json::to_string(&history.recover_disk(&ws, &request).await?)?
+                    };
+                    writeln!(std::io::stdout(), "{result}")?;
                 }
                 HistoryAction::Seal { mount, ref_name, expected_ref, operation_id, exclude, require_host_metadata } => {
                     let policy = CapturePolicy { exclude: exclude.iter().map(|p| VPath::new(p)).collect(), require_host_metadata };

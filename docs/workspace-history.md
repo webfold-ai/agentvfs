@@ -99,9 +99,17 @@ let request = DiskRecoveryRequest {
     operation_id, target_version, snapshot_id, expected_current_id,
     paths: vec![VPath::new("/dirty"), VPath::new("/ignored")],
 };
+let preview = history.preview_disk_recovery(&workspace, &request).await?;
 let receipt: DiskRecoveryReceipt = history.recover_disk(&workspace, &request).await?;
 let status = history.disk_recovery_status(&workspace, &VPath::new("/work"), &request.operation_id).await?;
 ```
+
+Add `--dry-run` to `history recover` to inspect a fresh request. The JSON shows
+the checked current seal, every file the overlay would write (including files
+whose bytes already match), files whose bytes would change, and directories it
+would create. Preview writes no preimage, operation record or workspace file.
+Applying the same request rechecks the expected seal. Prepared or completed
+operations use the recovery status API.
 
 This receipt says **`semantics: disk-overlay-v1`**, not logical mount rewind. It includes the
 native target version/ID, automatic durable preimage version/ID, selected paths, file count and

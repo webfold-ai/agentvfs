@@ -43,6 +43,14 @@ pub struct DiskRecoveryStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskRecoveryPreview {
+    pub current_id: String,
+    pub files_to_write: Vec<VPath>,
+    pub changed_files: Vec<VPath>,
+    pub new_directories: Vec<VPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RootIdentity {
     path: PathBuf,
     device: u64,
@@ -56,6 +64,14 @@ struct Plan {
     root: RootIdentity,
     receipt: DiskRecoveryReceipt,
     complete: bool,
+}
+
+struct CheckedSelection {
+    root: RootIdentity,
+    key: String,
+    name: String,
+    tree: LogicalTree,
+    current: SealedSnapshot,
 }
 
 fn identity(root: &Path) -> Result<RootIdentity> {
@@ -144,6 +160,20 @@ fn preflight(root: &Path, tree: &LogicalTree, operation_key: &str, resumed: bool
         }
     }
     Ok(())
+}
+
+fn validate_fresh_selection(
+    root: &RootIdentity,
+    key: &str,
+    tree: &LogicalTree,
+    current: &SealedSnapshot,
+    request: &DiskRecoveryRequest,
+) -> Result<()> {
+    anyhow::ensure!(
+        current.id() == request.expected_current_id,
+        "disk changed since expected seal"
+    );
+    preflight(&root.path, tree, key, false)
 }
 
 fn apply(
@@ -293,27 +323,11 @@ impl DurableHistory {
         }))
     }
 
-    /// Recover only selected paths into the currently authorized DiskResource. Extra and
-    /// excluded files remain untouched; this is a persistent overlay, NOT full-tree rewind.
-    /// A prepared journal resumes after interruption. A completed replay returns its receipt
-    /// without overwriting subsequent edits. Telos must hold the external task/tenant fence.
-    pub async fn recover_disk(
-        &mut self,
+    async fn check_selection(
+        &self,
         workspace: &Workspace,
         request: &DiskRecoveryRequest,
-    ) -> Result<DiskRecoveryReceipt> {
-        self.recover_disk_observed(workspace, request, |_| Ok(()))
-            .await
-    }
-
-    /// As `recover_disk`, with a trusted progress observer after each fsync+rename. An observer
-    /// failure leaves a durable pending operation; retry the exact request to resume.
-    pub async fn recover_disk_observed(
-        &mut self,
-        workspace: &Workspace,
-        request: &DiskRecoveryRequest,
-        mut observer: impl FnMut(usize) -> Result<()>,
-    ) -> Result<DiskRecoveryReceipt> {
+    ) -> Result<CheckedSelection> {
         anyhow::ensure!(
             !request.operation_id.is_empty(),
             "empty recovery operation id"
@@ -346,6 +360,82 @@ impl DurableHistory {
                 && current.image.boundaries == snapshot.image.boundaries,
             "recovery principal or mount boundary changed"
         );
+        Ok(CheckedSelection {
+            root,
+            key,
+            name,
+            tree,
+            current,
+        })
+    }
+
+    /// Inspect a fresh overlay request without writing a preimage, receipt or workspace file.
+    /// The write operation rechecks the current seal before preparing the overlay.
+    pub async fn preview_disk_recovery(
+        &self,
+        workspace: &Workspace,
+        request: &DiskRecoveryRequest,
+    ) -> Result<DiskRecoveryPreview> {
+        let CheckedSelection {
+            root,
+            key,
+            name,
+            tree,
+            current,
+        } = self.check_selection(workspace, request).await?;
+        anyhow::ensure!(
+            self.recovery_plan(&name)?.is_none(),
+            "recovery already prepared or completed; query its status"
+        );
+        validate_fresh_selection(&root, &key, &tree, &current, request)?;
+        let mut preview = DiskRecoveryPreview {
+            current_id: current.id().into(),
+            files_to_write: Vec::new(),
+            changed_files: Vec::new(),
+            new_directories: Vec::new(),
+        };
+        for (path, restored) in tree {
+            let changed = current.image.tree.get(&path) != Some(&restored);
+            if restored.is_some() {
+                if changed {
+                    preview.changed_files.push(path.clone());
+                }
+                preview.files_to_write.push(path);
+            } else if changed {
+                preview.new_directories.push(path);
+            }
+        }
+        Ok(preview)
+    }
+
+    /// Recover only selected paths into the currently authorized DiskResource. Extra and
+    /// excluded files remain untouched; this is a persistent overlay, NOT full-tree rewind.
+    /// A prepared journal resumes after interruption. A completed replay returns its receipt
+    /// without overwriting subsequent edits. Telos must hold the external task/tenant fence.
+    pub async fn recover_disk(
+        &mut self,
+        workspace: &Workspace,
+        request: &DiskRecoveryRequest,
+    ) -> Result<DiskRecoveryReceipt> {
+        self.recover_disk_observed(workspace, request, |_| Ok(()))
+            .await
+    }
+
+    /// As `recover_disk`, with a trusted progress observer after each fsync+rename. An observer
+    /// failure leaves a durable pending operation; retry the exact request to resume.
+    pub async fn recover_disk_observed(
+        &mut self,
+        workspace: &Workspace,
+        request: &DiskRecoveryRequest,
+        mut observer: impl FnMut(usize) -> Result<()>,
+    ) -> Result<DiskRecoveryReceipt> {
+        let CheckedSelection {
+            root,
+            key,
+            name,
+            tree,
+            current,
+        } = self.check_selection(workspace, request).await?;
         let mut plan = if let Some(plan) = self.recovery_plan(&name)? {
             anyhow::ensure!(
                 plan.request == *request && plan.root == root,
@@ -369,11 +459,7 @@ impl DurableHistory {
             preflight(&root.path, &tree, &key, true)?;
             plan
         } else {
-            anyhow::ensure!(
-                current.id() == request.expected_current_id,
-                "disk changed since expected seal"
-            );
-            preflight(&root.path, &tree, &key, false)?;
+            validate_fresh_selection(&root, &key, &tree, &current, request)?;
             // Persist the automatic preimage through the same native lake before touching disk.
             let before_ref = format!("agentvfs-host-preimage/{key}");
             let preimage = self.commit(&before_ref, None, &format!("preimage-{key}"), &current)?;
