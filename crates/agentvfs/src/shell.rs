@@ -50,6 +50,7 @@ impl CommandRegistry {
         r.register("echo", CmdScope::Global, Arc::new(builtins::Echo));
         r.register("grep", CmdScope::Global, Arc::new(builtins::Grep));
         r.register("wc", CmdScope::Global, Arc::new(builtins::Wc));
+        r.register("page", CmdScope::Global, Arc::new(builtins::Page));
         r.register("head", CmdScope::Global, Arc::new(builtins::Head));
         r.register("cp", CmdScope::Global, Arc::new(builtins::Cp));
         // TODO: mv, rm, mkdir, find, tail, cut, sort, uniq, jq(-ish), sed(-ish)
@@ -102,7 +103,27 @@ struct Stage {
 
 /// Parse + run `cmd args | cmd args [> /path]` against `ws`.
 pub async fn run_pipeline(ws: &Workspace, cmdline: &str) -> Result<ExecOutput> {
+    run_pipeline_with_grants(ws, cmdline, None).await
+}
+
+/// Host-issued grants for the command names in a pipeline. In this mode shell redirection
+/// requires a separate write authority and is refused. This only governs the VFS interpreter.
+pub async fn run_pipeline_with_grants(
+    ws: &Workspace,
+    cmdline: &str,
+    grants: Option<&[String]>,
+) -> Result<ExecOutput> {
     let (stages, redirect) = parse(cmdline)?;
+    if let Some(allowed) = grants {
+        if redirect.is_some() {
+            return Err(ShellDenied("output redirection".into()).into());
+        }
+        for stage in &stages {
+            if !allowed.contains(&stage.name) {
+                return Err(ShellDenied(stage.name.clone()).into());
+            }
+        }
+    }
     if stages.is_empty() {
         return Ok(ExecOutput {
             stdout: Bytes::new(),
@@ -153,49 +174,74 @@ fn ws_internals(ws: &Workspace) -> (&CommandRegistry, &Caller) {
     (&ws.commands, &ws.caller)
 }
 
+#[derive(Debug)]
+pub struct ShellDenied(String);
+
+impl std::fmt::Display for ShellDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "workspace did not grant {}", self.0)
+    }
+}
+
+impl std::error::Error for ShellDenied {}
+
+#[derive(PartialEq)]
+enum Token {
+    Word(String),
+    Pipe,
+    Redirect,
+}
+
 fn parse(cmdline: &str) -> Result<(Vec<Stage>, Option<VPath>)> {
-    let toks = tokenize(cmdline);
-    // pull a trailing `> path`
-    let (toks, redirect) = match toks.as_slice() {
-        [.., r, p] if r == ">" => (toks[..toks.len() - 2].to_vec(), Some(VPath::new(p))),
-        _ => (toks, None),
+    let mut tokens = tokenize(cmdline)?;
+    let redirect = match tokens.as_slice() {
+        [.., Token::Redirect, Token::Word(p)] if !p.is_empty() => Some(VPath::new(p)),
+        _ => None,
     };
-    if toks.iter().any(|t| t == ">") {
-        anyhow::bail!("agentvfs: only a single trailing `> /path` redirect is supported");
+    if redirect.is_some() {
+        tokens.truncate(tokens.len() - 2);
     }
     let mut stages = Vec::new();
-    for piece in toks.split(|t| t == "|") {
-        if piece.is_empty() {
-            anyhow::bail!("agentvfs: empty pipeline stage");
-        }
+    for piece in tokens.split(|t| *t == Token::Pipe) {
+        let (name, args) = piece
+            .split_first()
+            .ok_or_else(|| anyhow::anyhow!("agentvfs: empty pipeline stage"))?;
+        let word = |t: &Token| match t {
+            Token::Word(s) => Ok(s.clone()),
+            _ => {
+                anyhow::bail!("agentvfs: expected a word; only one trailing redirect is supported")
+            }
+        };
         stages.push(Stage {
-            name: piece[0].clone(),
-            args: piece[1..].to_vec(),
+            name: word(name)?,
+            args: args.iter().map(word).collect::<Result<_>>()?,
         });
     }
     Ok((stages, redirect))
 }
 
-/// Whitespace tokeniser with single/double quoting (no escapes — v1). `'a b'` / `"a b"` → one token.
-fn tokenize(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
+fn tokenize(s: &str) -> Result<Vec<Token>> {
+    let mut tokens = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
     let mut started = false;
     for ch in s.chars() {
         match (quote, ch) {
-            (Some(q), c) if c == q => {
-                quote = None;
-            }
+            (Some(q), c) if c == q => quote = None,
             (Some(_), c) => cur.push(c),
             (None, '\'' | '"') => {
                 quote = Some(ch);
                 started = true;
             }
-            (None, c) if c.is_whitespace() => {
+            (None, c) if c.is_whitespace() || c == '|' || c == '>' => {
                 if started {
-                    out.push(std::mem::take(&mut cur));
+                    tokens.push(Token::Word(std::mem::take(&mut cur)));
                     started = false;
+                }
+                match c {
+                    '|' => tokens.push(Token::Pipe),
+                    '>' => tokens.push(Token::Redirect),
+                    _ => {}
                 }
             }
             (None, c) => {
@@ -204,10 +250,11 @@ fn tokenize(s: &str) -> Vec<String> {
             }
         }
     }
+    anyhow::ensure!(quote.is_none(), "agentvfs: unterminated quote");
     if started {
-        out.push(cur);
+        tokens.push(Token::Word(cur));
     }
-    out
+    Ok(tokens)
 }
 
 /// Expand any arg containing a glob metachar by `list`ing the parent dir in the VFS and matching.
@@ -326,7 +373,21 @@ pub(crate) mod builtins {
             _stdin: Bytes,
             _ctx: &CommandCtx<'_>,
         ) -> Result<Bytes> {
-            Ok(Bytes::from(format!("{}\n", args.join(" "))))
+            let mut newline = true;
+            let mut words = args;
+            while let Some((flag, rest)) = words.split_first() {
+                match flag.as_str() {
+                    "-n" => newline = false,
+                    "-E" => {}
+                    _ => break,
+                }
+                words = rest;
+            }
+            let mut output = words.join(" ");
+            if newline {
+                output.push('\n');
+            }
+            Ok(Bytes::from(output))
         }
     }
 
@@ -389,6 +450,20 @@ pub(crate) mod builtins {
                 let b = text.len();
                 Ok(Bytes::from(format!("{l} {w} {b}\n")))
             }
+        }
+    }
+
+    /// Read a byte range from a saved result without putting the entire file in the tool response.
+    pub struct Page;
+    #[async_trait]
+    impl Command for Page {
+        async fn run(&self, args: &[String], _stdin: Bytes, ctx: &CommandCtx<'_>) -> Result<Bytes> {
+            let [path, offset, limit] = args else {
+                anyhow::bail!("usage: page PATH OFFSET BYTE_COUNT");
+            };
+            ctx.ws
+                .read_page(&VPath::new(path), offset.parse()?, limit.parse()?)
+                .await
         }
     }
 

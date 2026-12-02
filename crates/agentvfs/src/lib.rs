@@ -205,6 +205,16 @@ pub trait Resource: Send + Sync {
 
     async fn stat(&self, path: &VPath, caller: &Caller) -> Result<Metadata>;
     async fn read(&self, path: &VPath, caller: &Caller) -> Result<Bytes>;
+    /// Return at most `limit` bytes, starting at `offset`, without fetching the full file.
+    async fn read_page(
+        &self,
+        _path: &VPath,
+        _caller: &Caller,
+        _offset: u64,
+        _limit: usize,
+    ) -> Result<Bytes> {
+        anyhow::bail!("{} does not support paged reads", self.id())
+    }
     async fn list(&self, path: &VPath, caller: &Caller) -> Result<Vec<DirEntry>>;
     async fn write(&self, path: &VPath, data: Bytes, caller: &Caller) -> Result<()>;
     async fn mkdir(&self, path: &VPath, caller: &Caller) -> Result<()>;
@@ -293,6 +303,21 @@ impl Workspace {
         }
         r.read(&rel, &self.caller).await
     }
+    /// Read one bounded page of a mounted tool result or context file. EOF returns empty bytes.
+    pub async fn read_page(&self, path: &VPath, offset: u64, limit: usize) -> Result<Bytes> {
+        anyhow::ensure!(
+            (1..=65536).contains(&limit),
+            "page size must be 1 to 65536 bytes"
+        );
+        let (resource, rel) = self.resolve(path)?;
+        anyhow::ensure!(resource.caps().read, "resource does not support reading");
+        let bytes = resource
+            .read_page(&rel, &self.caller, offset, limit)
+            .await?;
+        anyhow::ensure!(bytes.len() <= limit, "resource returned an oversized page");
+        Ok(bytes)
+    }
+
     pub async fn write(&self, path: &VPath, data: Bytes) -> Result<()> {
         let (r, rel) = self.resolve(path)?;
         if !r.caps().write {
@@ -417,7 +442,18 @@ fn collect_files<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
     Box::pin(async move {
         for entry in ws.list(dir).await? {
+            anyhow::ensure!(
+                !entry.name.is_empty()
+                    && entry.name != "."
+                    && entry.name != ".."
+                    && !entry.name.contains('/'),
+                "resource returned an invalid directory entry"
+            );
             let child = dir.join(&entry.name);
+            // A nested mount has its own snapshot policy and its own turn in the outer loop.
+            if ws.mounts.contains_key(&child) {
+                continue;
+            }
             match entry.kind {
                 FileKind::Dir => collect_files(ws, &child, out).await?,
                 FileKind::File | FileKind::Special => out.push(child),
@@ -505,6 +541,28 @@ mod tests {
             dst.read(&VPath::new("/a/c/d.txt")).await.expect("read d"),
             Bytes::from_static(b"world")
         );
+    }
+
+    #[tokio::test]
+    async fn saved_output_is_pageable_and_nested_mount_is_archived_once() {
+        use crate::resources::RamResource;
+        let root = Workspace::new().mount("/", Arc::new(RamResource::new()));
+        root.write(&VPath::new("/results/old"), Bytes::from_static(b"hidden"))
+            .await
+            .unwrap();
+        let ws = root.mount("/results", Arc::new(RamResource::new()));
+        ws.execute("echo abcde > /results/value").await.unwrap();
+        let page = ws.execute("page /results/value 1 3").await.unwrap();
+        assert_eq!(&page.stdout[..], b"bcd");
+        assert!(ws
+            .execute("page /results/value 999 8")
+            .await
+            .unwrap()
+            .stdout
+            .is_empty());
+        assert!(ws.execute("page /results/value 0 65537").await.is_err());
+        let mut archive = Vec::new();
+        assert_eq!(ws.snapshot(&mut archive).await.unwrap().files, 1);
     }
 
     #[tokio::test]

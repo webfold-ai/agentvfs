@@ -21,6 +21,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use std::collections::BTreeMap;
 
+pub mod call_results;
+
 #[cfg(feature = "local_sessions")]
 mod local_sessions;
 #[cfg(feature = "local_sessions")]
@@ -104,6 +106,19 @@ impl Resource for RamResource {
             Some(RamNode::Dir) => anyhow::bail!("{}: is a directory", path.as_str()),
             None => anyhow::bail!("{}: no such file", path.as_str()),
         }
+    }
+    async fn read_page(
+        &self,
+        path: &VPath,
+        caller: &Caller,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Bytes> {
+        let bytes = self.read(path, caller).await?;
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        Ok(bytes.slice(start..start.saturating_add(limit).min(bytes.len())))
     }
     async fn list(&self, path: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
         let m = self.nodes.lock().await;
@@ -282,6 +297,21 @@ mod disk {
         }
         async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
             Ok(Bytes::from(tokio::fs::read(self.host(p)).await?))
+        }
+        async fn read_page(
+            &self,
+            p: &VPath,
+            _c: &Caller,
+            offset: u64,
+            limit: usize,
+        ) -> Result<Bytes> {
+            use tokio::io::{AsyncReadExt, AsyncSeekExt};
+            let mut file = tokio::fs::File::open(self.host(p)).await?;
+            anyhow::ensure!(file.metadata().await?.is_file(), "expected a regular file");
+            file.seek(std::io::SeekFrom::Start(offset)).await?;
+            let mut page = Vec::new();
+            file.take(limit as u64).read_to_end(&mut page).await?;
+            Ok(Bytes::from(page))
         }
         async fn list(&self, p: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
             let mut rd = tokio::fs::read_dir(self.host(p)).await?;

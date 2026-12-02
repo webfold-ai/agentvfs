@@ -18,7 +18,7 @@ use agentvfs::{resources::RamResource, Workspace};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use opentelemetry_otlp::WithExportConfig as _;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::Layer as _;
@@ -50,12 +50,20 @@ enum Cmd {
     /// Print the mount table.
     Info,
     /// Serve `execute` over HTTP at `POST /execute` (`{mounts, cmdline, caller}` → `{stdout, redirected_to}`).
-    /// The `agent-worker` `vfs_execute` sidecar. The top-level `--mount` flags are ignored — mounts come
-    /// from each request body. Optional bearer auth via `AGENTVFS_HTTP_TOKEN`.
+    /// Fixed-mount mode accepts only host-configured mounts and requires orchestrator authentication.
     Serve {
         /// Listen on this TCP port.
         #[arg(long, default_value_t = 8770)]
         port: u16,
+        /// Use only startup mounts in this single-workspace service. Reject request mount overrides.
+        #[arg(long)]
+        fixed_mounts: bool,
+        /// Publish call output as read-only files in this workspace-owned directory.
+        #[arg(long, requires = "fixed_mounts")]
+        results_dir: Option<std::path::PathBuf>,
+        /// Grant this VFS command (repeatable). With grants, redirects are denied.
+        #[arg(long = "allow-command", requires = "fixed_mounts")]
+        commands: Vec<String>,
     },
     /// (TODO) Expose the workspace as a real FUSE filesystem at PATH (needs the `fuse` feature).
     Mount { path: String },
@@ -68,23 +76,22 @@ enum Cmd {
 #[tokio::main]
 async fn main() -> Result<()> {
     let otel = init_telemetry();
-    let cli = Cli::parse();
+    let result = run(Cli::parse()).await;
+    if let Some(provider) = otel {
+        let _ = provider.shutdown();
+    }
+    result
+}
 
-    let mut ws = Workspace::new();
-    let mut any_mount = false;
+async fn run(cli: Cli) -> Result<()> {
+    let mut mounts = BTreeMap::new();
     // 1. config file (if any) — `[mounts]` of `"/path" = "<spec>"`.
     #[cfg(feature = "config")]
     if let Some(path) = cli.config.as_deref() {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading workspace config {path}"))?;
         let cfg = agentvfs::config::WorkspaceConfig::from_toml(&text)?;
-        for (at, spec) in &cfg.mounts {
-            ws = ws.mount(
-                at,
-                build_resource(spec).with_context(|| format!("config mount {at}={spec}"))?,
-            );
-            any_mount = true;
-        }
+        mounts.extend(cfg.mounts);
     }
     #[cfg(not(feature = "config"))]
     if cli.config.is_some() {
@@ -92,20 +99,13 @@ async fn main() -> Result<()> {
     }
     // 2. --mount flags on top (override a config mount on the same path).
     for m in &cli.mounts {
-        let (at, spec) = m
-            .split_once('=')
-            .with_context(|| format!("bad --mount (want PATH=SPEC): {m}"))?;
-        ws = ws.mount(at, build_resource(spec)?);
-        any_mount = true;
-    }
-    // 3. nothing declared ⇒ a bare RAM scratch at `/`.
-    if !any_mount {
-        ws = ws.mount("/", Arc::new(RamResource::new()));
+        let (at, spec) = m.split_once('=').context("bad --mount (want PATH=SPEC)")?;
+        mounts.insert(at.to_string(), spec.to_string());
     }
 
     match cli.cmd {
         Cmd::Run { cmdline } => {
-            let out = ws.execute(&cmdline).await?;
+            let out = build_workspace(&mounts)?.execute(&cmdline).await?;
             if let Some(p) = out.redirected_to {
                 tracing::info!(path = %p.as_str(), bytes = out.stdout.len(), "wrote");
             } else {
@@ -116,26 +116,26 @@ async fn main() -> Result<()> {
         Cmd::Info => {
             use std::io::Write;
             let mut o = std::io::stdout();
+            let ws = build_workspace(&mounts)?;
             for mp in ws.mountpoints() {
                 let (r, _) = ws.resolve(&mp)?;
                 writeln!(o, "{}\t{}", mp.as_str(), r.id()).context("write")?;
             }
         }
-        Cmd::Serve { port } => http::run(port).await?,
+        Cmd::Serve { port, fixed_mounts, results_dir, commands } => http::run(port, fixed_mounts.then_some(mounts), results_dir, commands).await?,
         Cmd::Mount { path } => anyhow::bail!("`agentvfs mount {path}` not implemented yet — rebuild with `--features fuse` once the FUSE bridge (the `fuser` crate) is wired"),
         Cmd::Snapshot { path } => {
+            let ws = build_workspace(&mounts)?;
             let f = std::io::BufWriter::new(std::fs::File::create(&path).with_context(|| format!("creating {path}"))?);
             let stats = ws.snapshot(f).await.with_context(|| format!("snapshotting to {path}"))?;
             tracing::info!(path = %path, files = stats.files, bytes = stats.bytes, mounts_skipped = stats.mounts_skipped, "snapshot written");
         }
         Cmd::Restore { path } => {
+            let ws = build_workspace(&mounts)?;
             let f = std::io::BufReader::new(std::fs::File::open(&path).with_context(|| format!("opening {path}"))?);
             let stats = ws.restore(f).await.with_context(|| format!("restoring from {path}"))?;
             tracing::info!(path = %path, files = stats.files, bytes = stats.bytes, "restored");
         }
-    }
-    if let Some(p) = otel {
-        let _ = p.shutdown(); // flush pending spans
     }
     Ok(())
 }
@@ -218,6 +218,18 @@ pub(crate) async fn shutdown_signal() {
     tracing::info!("agentvfs: shutdown signal received — draining in-flight requests");
 }
 
+fn build_workspace(mounts: &BTreeMap<String, String>) -> Result<Workspace> {
+    let mut ws = Workspace::new();
+    if mounts.is_empty() {
+        return Ok(ws.mount("/", Arc::new(RamResource::new())));
+    }
+    for (at, spec) in mounts {
+        let resource = build_resource(spec)?;
+        ws = ws.mount(at, resource);
+    }
+    Ok(ws)
+}
+
 fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
     match spec.split_once(':') {
         None if spec == "ram" => Ok(Arc::new(RamResource::new())),
@@ -276,7 +288,7 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
             Ok(Arc::new(agentvfs::resources::ArtifactsResource::new(base, token)))
         }
         _ => anyhow::bail!(
-            "unknown mount spec `{spec}` — supported in this build: `ram`{}; see the README.",
+            "unknown mount spec — supported in this build: `ram`{}; see the README.",
             {
                 let mut hint = String::new();
                 if cfg!(feature = "disk") {
