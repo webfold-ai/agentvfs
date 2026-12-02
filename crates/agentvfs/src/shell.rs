@@ -96,165 +96,38 @@ pub struct ExecOutput {
     pub redirected_to: Option<VPath>,
 }
 
-struct Stage {
-    name: String,
-    args: Vec<String>,
-}
+pub use telos_shell::ShellDenied;
 
-/// Parse + run `cmd args | cmd args [> /path]` against `ws`.
 pub async fn run_pipeline(ws: &Workspace, cmdline: &str) -> Result<ExecOutput> {
     run_pipeline_with_grants(ws, cmdline, None).await
 }
 
-/// Host-issued grants for the command names in a pipeline. In this mode shell redirection
-/// requires a separate write authority and is refused. This only governs the VFS interpreter.
 pub async fn run_pipeline_with_grants(
     ws: &Workspace,
     cmdline: &str,
     grants: Option<&[String]>,
 ) -> Result<ExecOutput> {
-    let (stages, redirect) = parse(cmdline)?;
-    if let Some(allowed) = grants {
-        if redirect.is_some() {
-            return Err(ShellDenied("output redirection".into()).into());
-        }
-        for stage in &stages {
-            if !allowed.contains(&stage.name) {
-                return Err(ShellDenied(stage.name.clone()).into());
-            }
-        }
-    }
-    if stages.is_empty() {
-        return Ok(ExecOutput {
-            stdout: Bytes::new(),
-            redirected_to: None,
-        });
-    }
-    let ctx = CommandCtx {
-        ws,
-        caller: ws_caller(ws),
-    };
-    let mut stdin = Bytes::new();
-    for stage in &stages {
-        // glob-expand args against the VFS
-        let expanded = expand_globs(ws, &stage.args).await;
-        // pick a command, applying a per-(resource,ext) override based on the first path-ish arg
-        let (res_id, ext) = first_path_hint(ws, &expanded);
-        let cmd = ws_registry(ws)
-            .lookup(&stage.name, res_id.as_deref(), ext.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("agentvfs: command not found: {}", stage.name))?;
-        stdin = cmd.run(&expanded, stdin, &ctx).await?;
-    }
-    if let Some(path) = redirect {
-        ws.write(&path, stdin).await?;
-        Ok(ExecOutput {
-            stdout: Bytes::new(),
-            redirected_to: Some(path),
-        })
-    } else {
-        Ok(ExecOutput {
-            stdout: stdin,
-            redirected_to: None,
-        })
-    }
+    let (stdout, redirect) = telos_shell::run_pipeline(ws, cmdline, grants).await?;
+    Ok(ExecOutput {
+        stdout,
+        redirected_to: redirect.as_deref().map(VPath::new),
+    })
 }
 
-// `Workspace` keeps `commands`/`caller` private; expose them to this module via these shims
-// (they live here so `lib.rs` stays tidy — `pub(crate)` accessors would do the same job).
-fn ws_registry(ws: &Workspace) -> &CommandRegistry {
-    // SAFETY-free: just a private field accessor — see `Workspace`. (Kept as a fn so the field
-    // can stay private; if you'd rather, make `Workspace::commands`/`caller` `pub(crate)`.)
-    ws_internals(ws).0
-}
-fn ws_caller(ws: &Workspace) -> &Caller {
-    ws_internals(ws).1
-}
-fn ws_internals(ws: &Workspace) -> (&CommandRegistry, &Caller) {
-    // `Workspace` is defined in the same crate; expose its fields here.
-    (&ws.commands, &ws.caller)
-}
-
-#[derive(Debug)]
-pub struct ShellDenied(String);
-
-impl std::fmt::Display for ShellDenied {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "workspace did not grant {}", self.0)
+#[async_trait]
+impl telos_shell::PipelineHost for Workspace {
+    async fn command(&self, name: &str, args: &[String], stdin: Bytes) -> Result<Bytes> {
+        let expanded = expand_globs(self, args).await;
+        let (resource, ext) = first_path_hint(self, &expanded);
+        let cmd = self.commands.lookup(name, resource.as_deref(), ext.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("agentvfs: command not found: {}", name))?;
+        let ctx = CommandCtx { ws: self, caller: &self.caller };
+        cmd.run(&expanded, stdin, &ctx).await
     }
-}
 
-impl std::error::Error for ShellDenied {}
-
-#[derive(PartialEq)]
-enum Token {
-    Word(String),
-    Pipe,
-    Redirect,
-}
-
-fn parse(cmdline: &str) -> Result<(Vec<Stage>, Option<VPath>)> {
-    let mut tokens = tokenize(cmdline)?;
-    let redirect = match tokens.as_slice() {
-        [.., Token::Redirect, Token::Word(p)] if !p.is_empty() => Some(VPath::new(p)),
-        _ => None,
-    };
-    if redirect.is_some() {
-        tokens.truncate(tokens.len() - 2);
+    async fn redirect(&self, path: &str, bytes: Bytes) -> Result<()> {
+        self.write(&VPath::new(path), bytes).await
     }
-    let mut stages = Vec::new();
-    for piece in tokens.split(|t| *t == Token::Pipe) {
-        let (name, args) = piece
-            .split_first()
-            .ok_or_else(|| anyhow::anyhow!("agentvfs: empty pipeline stage"))?;
-        let word = |t: &Token| match t {
-            Token::Word(s) => Ok(s.clone()),
-            _ => {
-                anyhow::bail!("agentvfs: expected a word; only one trailing redirect is supported")
-            }
-        };
-        stages.push(Stage {
-            name: word(name)?,
-            args: args.iter().map(word).collect::<Result<_>>()?,
-        });
-    }
-    Ok((stages, redirect))
-}
-
-fn tokenize(s: &str) -> Result<Vec<Token>> {
-    let mut tokens = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut started = false;
-    for ch in s.chars() {
-        match (quote, ch) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => cur.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(ch);
-                started = true;
-            }
-            (None, c) if c.is_whitespace() || c == '|' || c == '>' => {
-                if started {
-                    tokens.push(Token::Word(std::mem::take(&mut cur)));
-                    started = false;
-                }
-                match c {
-                    '|' => tokens.push(Token::Pipe),
-                    '>' => tokens.push(Token::Redirect),
-                    _ => {}
-                }
-            }
-            (None, c) => {
-                cur.push(c);
-                started = true;
-            }
-        }
-    }
-    anyhow::ensure!(quote.is_none(), "agentvfs: unterminated quote");
-    if started {
-        tokens.push(Token::Word(cur));
-    }
-    Ok(tokens)
 }
 
 /// Expand any arg containing a glob metachar by `list`ing the parent dir in the VFS and matching.
