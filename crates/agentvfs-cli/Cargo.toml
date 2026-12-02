@@ -34,6 +34,8 @@ bytes = { workspace = true }
 # which checks *this* crate's features. `default` turns them all on (the normal `cargo build`/`install`).
 default = ["disk", "config", "s3", "github", "lakehouse", "ferrousgate", "mem"]
 disk = ["agentvfs/disk"]
+# Supported native history profile; explicitly selected to keep ordinary builds lightweight.
+managed-history = ["disk", "config", "agentvfs/native-history"]
 local_sessions = ["agentvfs/local_sessions"]
 artifacts = ["agentvfs/artifacts"]
 config = ["agentvfs/config"]

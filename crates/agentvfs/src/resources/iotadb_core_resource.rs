@@ -100,26 +100,34 @@ impl InMemoryChunkStore {
 impl chunk_store::ChunkStore for InMemoryChunkStore {
     fn get(&self, hash: &str) -> std::io::Result<Option<Bytes>> {
         let g = self.inner.try_lock().map_err(|e| {
-            std::io::Error::other(format!("iotadb-core InMemoryChunkStore lock poisoned or held: {e}"))
+            std::io::Error::other(format!(
+                "iotadb-core InMemoryChunkStore lock poisoned or held: {e}"
+            ))
         })?;
         Ok(g.get(hash).cloned())
     }
     fn put(&self, hash: &str, data: Bytes) -> std::io::Result<()> {
         let mut g = self.inner.try_lock().map_err(|e| {
-            std::io::Error::other(format!("iotadb-core InMemoryChunkStore lock poisoned or held: {e}"))
+            std::io::Error::other(format!(
+                "iotadb-core InMemoryChunkStore lock poisoned or held: {e}"
+            ))
         })?;
         g.insert(hash.to_string(), data);
         Ok(())
     }
     fn has(&self, hash: &str) -> std::io::Result<bool> {
         let g = self.inner.try_lock().map_err(|e| {
-            std::io::Error::other(format!("iotadb-core InMemoryChunkStore lock poisoned or held: {e}"))
+            std::io::Error::other(format!(
+                "iotadb-core InMemoryChunkStore lock poisoned or held: {e}"
+            ))
         })?;
         Ok(g.contains_key(hash))
     }
     fn list(&self, prefix: &str) -> std::io::Result<Option<Vec<DirEntry>>> {
         let g = self.inner.try_lock().map_err(|e| {
-            std::io::Error::other(format!("iotadb-core InMemoryChunkStore lock poisoned or held: {e}"))
+            std::io::Error::other(format!(
+                "iotadb-core InMemoryChunkStore lock poisoned or held: {e}"
+            ))
         })?;
         let out: Vec<DirEntry> = g
             .range(prefix.to_string()..)
@@ -173,7 +181,8 @@ impl Resource for IotadbCoreResource {
     async fn stat(&self, path: &VPath, _caller: &Caller) -> Result<Metadata> {
         let (prefix, key) = split_path(path);
         let key = key.ok_or_else(|| anyhow!("iotadb-core stat needs a key after the prefix"))?;
-        let prefix = prefix.ok_or_else(|| anyhow!("iotadb-core stat needs a prefix (e.g. /<prefix>/<key>)"))?;
+        let prefix = prefix
+            .ok_or_else(|| anyhow!("iotadb-core stat needs a prefix (e.g. /<prefix>/<key>)"))?;
         let full_key = format!("{prefix}/{key}");
         match self.chunk_store.get(&full_key)? {
             Some(bytes) => Ok(Metadata {
@@ -190,7 +199,8 @@ impl Resource for IotadbCoreResource {
     async fn read(&self, path: &VPath, _caller: &Caller) -> Result<Bytes> {
         let (prefix, key) = split_path(path);
         let key = key.ok_or_else(|| anyhow!("iotadb-core read needs a key after the prefix"))?;
-        let prefix = prefix.ok_or_else(|| anyhow!("iotadb-core read needs a prefix (e.g. /<prefix>/<key>)"))?;
+        let prefix = prefix
+            .ok_or_else(|| anyhow!("iotadb-core read needs a prefix (e.g. /<prefix>/<key>)"))?;
         let full_key = format!("{prefix}/{key}");
         self.chunk_store
             .get(&full_key)?
@@ -232,19 +242,23 @@ impl Resource for IotadbCoreResource {
     async fn write(&self, path: &VPath, data: Bytes, _caller: &Caller) -> Result<()> {
         let (prefix, key) = split_path(path);
         let key = key.ok_or_else(|| anyhow!("iotadb-core write needs a key after the prefix"))?;
-        let prefix = prefix.ok_or_else(|| anyhow!("iotadb-core write needs a prefix (e.g. /<prefix>/<key>)"))?;
+        let prefix = prefix
+            .ok_or_else(|| anyhow!("iotadb-core write needs a prefix (e.g. /<prefix>/<key>)"))?;
         let full_key = format!("{prefix}/{key}");
         self.chunk_store.put(&full_key, data)?;
         Ok(())
     }
 
     async fn mkdir(&self, _path: &VPath, _caller: &Caller) -> Result<()> {
-        Err(anyhow!("iotadb-core is content-addressed — no directories at the substrate layer"))
+        Err(anyhow!(
+            "iotadb-core is content-addressed — no directories at the substrate layer"
+        ))
     }
 
     async fn remove(&self, path: &VPath, _recursive: bool, _caller: &Caller) -> Result<()> {
         let (_prefix, _key) = split_path(path);
-        let _key = _key.ok_or_else(|| anyhow!("iotadb-core remove needs a key after the prefix"))?;
+        let _key =
+            _key.ok_or_else(|| anyhow!("iotadb-core remove needs a key after the prefix"))?;
         // Content-addressed chunks can't be "deleted" in the S3 sense — they'd need
         // a tombstone + GC. For the substrate-direct mount we surface this as an error
         // and leave tombstone lifecycle to the chunk-store implementation.
@@ -254,7 +268,9 @@ impl Resource for IotadbCoreResource {
     }
 
     async fn rename(&self, _from: &VPath, _to: &VPath, _caller: &Caller) -> Result<()> {
-        Err(anyhow!("iotadb-core is content-addressed — rename is `cp + rm` at the substrate layer"))
+        Err(anyhow!(
+            "iotadb-core is content-addressed — rename is `cp + rm` at the substrate layer"
+        ))
     }
 }
 
@@ -312,7 +328,10 @@ mod tests {
         let store: Arc<dyn chunk_store::ChunkStore> =
             Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
         let r = IotadbCoreResource::new(store);
-        let entries = r.list(&VPath::new("/"), &alice_agent()).await.expect("list");
+        let entries = r
+            .list(&VPath::new("/"), &alice_agent())
+            .await
+            .expect("list");
         let names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
         assert!(names.contains(&"chunks".to_string()));
     }
@@ -331,7 +350,10 @@ mod tests {
             .await
             .unwrap();
         }
-        let entries = r.list(&VPath::new("/chunks/blake3:a"), &alice_agent()).await.expect("list");
+        let entries = r
+            .list(&VPath::new("/chunks/blake3:a"), &alice_agent())
+            .await
+            .expect("list");
         let names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
         assert!(names.iter().any(|n| n.starts_with("chunks/blake3:aa")));
         assert!(names.iter().any(|n| n.starts_with("chunks/blake3:ab")));
@@ -344,10 +366,7 @@ mod tests {
             Arc::new(InMemoryChunkStore::new("test-iotadb-core"));
         let r = IotadbCoreResource::new(store);
         let err = r
-            .read(
-                &VPath::new("/chunks/blake3:does-not-exist"),
-                &alice_agent(),
-            )
+            .read(&VPath::new("/chunks/blake3:does-not-exist"), &alice_agent())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("no such chunk"));

@@ -23,6 +23,7 @@
 
 #[cfg(feature = "config")]
 pub mod config;
+pub mod history;
 pub mod resources;
 pub mod shell;
 
@@ -201,6 +202,16 @@ pub trait Resource: Send + Sync {
     /// either nonsensical or enormous; snapshot/restore the *workspace's own* state, not the world).
     fn snapshotable(&self) -> bool {
         false
+    }
+
+    /// Capture logical bytes/directories, refusing unsupported filesystem nodes.
+    /// The default refuses even if a legacy tar snapshot was allowed.
+    async fn capture_logical(
+        &self,
+        _exclude: &[VPath],
+        _caller: &Caller,
+    ) -> Result<history::LogicalTree> {
+        anyhow::bail!("{} does not support logical capture", self.id())
     }
 
     async fn stat(&self, path: &VPath, caller: &Caller) -> Result<Metadata>;
