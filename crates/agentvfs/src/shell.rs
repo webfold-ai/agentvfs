@@ -124,7 +124,7 @@ impl telos_shell::PipelineHost for Workspace {
         let cmd = self
             .commands
             .lookup(name, resource.as_deref(), ext.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("agentvfs: command not found: {}", name))?;
+            .ok_or_else(|| anyhow::anyhow!("agentvfs: command not found: {name}"))?;
         let ctx = CommandCtx {
             ws: self,
             caller: &self.caller,

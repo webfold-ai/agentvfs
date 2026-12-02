@@ -242,7 +242,8 @@ impl Workspace {
 /// The caller owns durable flush/transaction and Telos task/tenant/ref authority.
 #[cfg(feature = "native-history")]
 pub mod native {
-    use super::*;
+    use super::{Result, SealedSnapshot};
+    use serde::{Deserialize, Serialize};
     use iotadb_native::{codeface, Lorelake, Note};
 
     /// Compare the caller's expected ref while holding exclusive access to the lake, then commit.

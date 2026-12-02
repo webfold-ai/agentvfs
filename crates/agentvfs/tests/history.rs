@@ -135,7 +135,7 @@ async fn identity_and_decode_reject_corruption_and_traversal() {
     let mut json: serde_json::Value = serde_json::from_slice(&image.encode().unwrap()).unwrap();
     json["tree"]["/../escape"] = serde_json::json!([1, 2]);
     let bytes = serde_json::to_vec(&json).unwrap();
-    assert!(SealedSnapshot::decode(&blake3::hash(&bytes).to_hex().to_string(), &bytes).is_err());
+    assert!(SealedSnapshot::decode(blake3::hash(&bytes).to_hex().as_ref(), &bytes).is_err());
 }
 
 #[cfg(feature = "disk")]
