@@ -114,8 +114,10 @@ pub async fn run_pipeline_with_grants(
     })
 }
 
-#[async_trait]
 impl telos_shell::PipelineHost for Workspace {
+    type Buffer = Bytes;
+    type Error = anyhow::Error;
+
     async fn command(&self, name: &str, args: &[String], stdin: Bytes) -> Result<Bytes> {
         let expanded = expand_globs(self, args).await;
         let (resource, ext) = first_path_hint(self, &expanded);
