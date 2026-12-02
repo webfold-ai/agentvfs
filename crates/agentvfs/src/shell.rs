@@ -36,7 +36,7 @@ pub enum CmdScope {
     ResourceExt { resource: String, ext: String },
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct CommandRegistry {
     cmds: HashMap<(String, CmdScope), Arc<dyn Command>>,
 }
@@ -121,9 +121,14 @@ impl telos_shell::PipelineHost for Workspace {
     async fn command(&self, name: &str, args: &[String], stdin: Bytes) -> Result<Bytes> {
         let expanded = expand_globs(self, args).await;
         let (resource, ext) = first_path_hint(self, &expanded);
-        let cmd = self.commands.lookup(name, resource.as_deref(), ext.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("agentvfs: command not found: {}", name))?;
-        let ctx = CommandCtx { ws: self, caller: &self.caller };
+        let cmd = self
+            .commands
+            .lookup(name, resource.as_deref(), ext.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("agentvfs: command not found: {name}"))?;
+        let ctx = CommandCtx {
+            ws: self,
+            caller: &self.caller,
+        };
         cmd.run(&expanded, stdin, &ctx).await
     }
 

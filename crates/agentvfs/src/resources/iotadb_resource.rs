@@ -161,10 +161,12 @@ fn parse_path(path: &VPath) -> Result<(&str, &str)> {
     let scheme_end = s
         .find("://")
         .or_else(|| s.find(":/"))
-        .ok_or_else(|| {
-            anyhow!("iotadb path must contain `<scheme>://<conn>/<key>` — got `{s}`")
-        })?;
-    let sep_len = if s[scheme_end..].starts_with("://") { 3 } else { 2 };
+        .ok_or_else(|| anyhow!("iotadb path must contain `<scheme>://<conn>/<key>` — got `{s}`"))?;
+    let sep_len = if s[scheme_end..].starts_with("://") {
+        3
+    } else {
+        2
+    };
     let after = scheme_end + sep_len;
     let key_start = s[after..]
         .find('/')
@@ -220,7 +222,10 @@ impl Resource for IotadbResource {
         let s = path.as_str();
         // Listing the mount root returns every live-source-prefix known to the substrate.
         if s == "/" || s.is_empty() {
-            let entries = self.store.list("").map_err(|e| anyhow!("iotadb list: {e}"))?;
+            let entries = self
+                .store
+                .list("")
+                .map_err(|e| anyhow!("iotadb list: {e}"))?;
             let mut sources: Vec<String> = entries
                 .into_iter()
                 .filter_map(|e| {
@@ -251,14 +256,18 @@ impl Resource for IotadbResource {
             // Listing a path-with-scheme returns the keys under that scheme.
             let (src, key) = parse_path(path)?;
             let prefix = format!("{src}{key}");
-            self.store.list(&prefix).map_err(|e| anyhow!("iotadb list: {e}"))
+            self.store
+                .list(&prefix)
+                .map_err(|e| anyhow!("iotadb list: {e}"))
         }
     }
 
     async fn write(&self, path: &VPath, data: Bytes, _caller: &Caller) -> Result<()> {
         let (src, key) = parse_path(path)?;
         if key.is_empty() {
-            return Err(anyhow!("iotadb write requires a key — got path with trailing `/`"));
+            return Err(anyhow!(
+                "iotadb write requires a key — got path with trailing `/`"
+            ));
         }
         let full_key = format!("{src}{key}");
         self.store.put(&full_key, data)?;
@@ -266,7 +275,9 @@ impl Resource for IotadbResource {
     }
 
     async fn mkdir(&self, _path: &VPath, _caller: &Caller) -> Result<()> {
-        Err(anyhow!("iotadb is content-addressed — no directories at the substrate layer"))
+        Err(anyhow!(
+            "iotadb is content-addressed — no directories at the substrate layer"
+        ))
     }
 
     async fn remove(&self, path: &VPath, _recursive: bool, _caller: &Caller) -> Result<()> {
@@ -279,7 +290,9 @@ impl Resource for IotadbResource {
     }
 
     async fn rename(&self, _from: &VPath, _to: &VPath, _caller: &Caller) -> Result<()> {
-        Err(anyhow!("iotadb is content-addressed — rename is `cp + rm` at the substrate layer"))
+        Err(anyhow!(
+            "iotadb is content-addressed — rename is `cp + rm` at the substrate layer"
+        ))
     }
 }
 
@@ -304,7 +317,10 @@ mod tests {
         .await
         .expect("write");
         let got = r.read(&path, &alice_agent()).await.expect("read");
-        assert_eq!(got, Bytes::from_static(br#"{"tenant":"alice","created_at":"2026-09-28"}"#));
+        assert_eq!(
+            got,
+            Bytes::from_static(br#"{"tenant":"alice","created_at":"2026-09-28"}"#)
+        );
         let md = r.stat(&path, &alice_agent()).await.expect("stat");
         assert_eq!(md.size, Some(44));
     }
@@ -327,7 +343,10 @@ mod tests {
             .await
             .expect("write");
         }
-        let entries = r.list(&VPath::new("/"), &alice_agent()).await.expect("list");
+        let entries = r
+            .list(&VPath::new("/"), &alice_agent())
+            .await
+            .expect("list");
         eprintln!("DEBUG mount-root list returned: {entries:#?}");
         let names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
         assert!(names.iter().any(|n| n.starts_with("postgres")));
@@ -380,10 +399,7 @@ mod tests {
         let store: Arc<dyn iotadb_store::Store> = Arc::new(InMemoryStore::new("test"));
         let r = IotadbResource::new(store);
         let err = r
-            .read(
-                &VPath::new("/postgres://u:p@db/missing"),
-                &alice_agent(),
-            )
+            .read(&VPath::new("/postgres://u:p@db/missing"), &alice_agent())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("no such key"));

@@ -71,6 +71,63 @@ enum Cmd {
     Snapshot { path: String },
     /// Restore a tar (from `snapshot`) into the workspace — each file goes to whatever mount owns its path.
     Restore { path: String },
+    /// Native iotaDB logical restore points (requires the managed-history build profile).
+    #[cfg(feature = "managed-history")]
+    History {
+        /// Host-authorized native lake directory; keep it outside the captured mount.
+        #[arg(long)]
+        store: std::path::PathBuf,
+        #[command(subcommand)]
+        action: HistoryAction,
+    },
+}
+
+#[cfg(feature = "managed-history")]
+#[derive(Subcommand)]
+enum HistoryAction {
+    /// Durably recover selected paths into the authorized disk mount, preserving other files.
+    /// Unix logical-byte overlay only, not full-tree or metadata rewind; resumes exact requests.
+    #[cfg(unix)]
+    Recover {
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        snapshot_id: String,
+        #[arg(long)]
+        expected_current_id: String,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long = "path", required = true)]
+        paths: Vec<String>,
+    },
+    /// Seal a configured local scratch mount and persist a checked, idempotent version.
+    Seal {
+        #[arg(long)]
+        mount: String,
+        #[arg(long)]
+        ref_name: String,
+        #[arg(long)]
+        expected_ref: Option<String>,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        exclude: Vec<String>,
+        #[arg(long)]
+        require_host_metadata: bool,
+    },
+    /// Reopen a saved version as isolated RAM, run a VFS command, optionally persist a fork.
+    /// No host files are rewritten; without save-as, edits expire with this process.
+    Run {
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        snapshot_id: String,
+        #[arg(long)]
+        save_as: Option<String>,
+        #[arg(long)]
+        operation_id: Option<String>,
+        cmdline: String,
+    },
 }
 
 #[tokio::main]
@@ -129,6 +186,52 @@ async fn run(cli: Cli) -> Result<()> {
             let f = std::io::BufWriter::new(std::fs::File::create(&path).with_context(|| format!("creating {path}"))?);
             let stats = ws.snapshot(f).await.with_context(|| format!("snapshotting to {path}"))?;
             tracing::info!(path = %path, files = stats.files, bytes = stats.bytes, mounts_skipped = stats.mounts_skipped, "snapshot written");
+        }
+        #[cfg(feature = "managed-history")]
+        Cmd::History { store, action } => {
+            use agentvfs::history::{native::DurableHistory, CapturePolicy};
+            use agentvfs::VPath;
+            use std::io::Write;
+            let ws = build_workspace(&mounts)?;
+            // Opening a lake can create files: refuse capture/store overlap before opening.
+            let store_path = std::path::absolute(&store)?;
+            for spec in mounts.values() {
+                if let Some(root) = spec.strip_prefix("disk:") {
+                    let root = std::fs::canonicalize(root)?;
+                    let mut ancestor = store_path.as_path();
+                    while !ancestor.exists() { ancestor = ancestor.parent().context("invalid history store")?; }
+                    let existing = std::fs::canonicalize(ancestor)?;
+                    anyhow::ensure!(!existing.starts_with(&root), "history store must be outside disk capture roots");
+                }
+            }
+            let mut history = DurableHistory::open(&store)?;
+            match action {
+                #[cfg(unix)]
+                HistoryAction::Recover { version, snapshot_id, expected_current_id, operation_id, paths } => {
+                    use agentvfs::history::native::recovery::DiskRecoveryRequest;
+                    let request = DiskRecoveryRequest { operation_id, target_version: version, snapshot_id, expected_current_id, paths: paths.iter().map(|p| VPath::new(p)).collect() };
+                    let receipt = history.recover_disk(&ws, &request).await?;
+                    writeln!(std::io::stdout(), "{}", serde_json::to_string(&receipt)?)?;
+                }
+                HistoryAction::Seal { mount, ref_name, expected_ref, operation_id, exclude, require_host_metadata } => {
+                    let policy = CapturePolicy { exclude: exclude.iter().map(|p| VPath::new(p)).collect(), require_host_metadata };
+                    let snapshot = ws.seal(&VPath::new(&mount), &policy).await?;
+                    let receipt = history.commit(&ref_name, expected_ref.as_deref(), &operation_id, &snapshot)?;
+                    writeln!(std::io::stdout(), "{}", serde_json::to_string(&receipt)?)?;
+                }
+                HistoryAction::Run { version, snapshot_id, save_as, operation_id, cmdline } => {
+                    anyhow::ensure!(save_as.is_some() == operation_id.is_some(), "save-as and operation-id must be supplied together");
+                    let snapshot = history.load(&version, &snapshot_id)?;
+                    let fork = ws.fork_snapshot(&snapshot).await?;
+                    let out = fork.execute(&cmdline).await?;
+                    std::io::stdout().write_all(&out.stdout)?;
+                    if let (Some(name), Some(operation_id)) = (save_as, operation_id) {
+                        let saved = fork.seal(snapshot.mount(), &CapturePolicy::default()).await?;
+                        let receipt = history.commit(&name, None, &operation_id, &saved)?;
+                        tracing::info!(receipt = %serde_json::to_string(&receipt)?, "fork persisted; stdout contains command output only");
+                    }
+                }
+            }
         }
         Cmd::Restore { path } => {
             let ws = build_workspace(&mounts)?;
@@ -238,13 +341,13 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
         #[cfg(feature = "local_sessions")]
         None if spec == "codex" => Ok(Arc::new(agentvfs::resources::CodexResource::new()?)),
         #[cfg(feature = "local_sessions")]
-        Some(("claude", root)) if !root.is_empty() => {
-            Ok(Arc::new(agentvfs::resources::ClaudeResource::from_root(root)))
-        }
+        Some(("claude", root)) if !root.is_empty() => Ok(Arc::new(
+            agentvfs::resources::ClaudeResource::from_root(root),
+        )),
         #[cfg(feature = "local_sessions")]
-        Some(("codex", root)) if !root.is_empty() => {
-            Ok(Arc::new(agentvfs::resources::CodexResource::from_root(root)))
-        }
+        Some(("codex", root)) if !root.is_empty() => Ok(Arc::new(
+            agentvfs::resources::CodexResource::from_root(root),
+        )),
         #[cfg(feature = "disk")]
         Some(("disk", root)) => Ok(Arc::new(agentvfs::resources::DiskResource::new(root))),
         #[cfg(feature = "s3")]
@@ -281,11 +384,14 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
                 (b.to_string(), t.to_string())
             } else {
                 (
-                    std::env::var("PTYKTOS_ARTIFACT_URL").unwrap_or_else(|_| "http://127.0.0.1:8181".into()),
+                    std::env::var("PTYKTOS_ARTIFACT_URL")
+                        .unwrap_or_else(|_| "http://127.0.0.1:8181".into()),
                     std::env::var("CONDUIT_SERVICE_TOKEN").unwrap_or_default(),
                 )
             };
-            Ok(Arc::new(agentvfs::resources::ArtifactsResource::new(base, token)))
+            Ok(Arc::new(agentvfs::resources::ArtifactsResource::new(
+                base, token,
+            )))
         }
         _ => anyhow::bail!(
             "unknown mount spec — supported in this build: `ram`{}; see the README.",
