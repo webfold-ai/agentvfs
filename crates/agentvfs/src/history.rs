@@ -243,8 +243,8 @@ impl Workspace {
 #[cfg(feature = "native-history")]
 pub mod native {
     use super::{Result, SealedSnapshot};
-    use serde::{Deserialize, Serialize};
     use iotadb_native::{codeface, Lorelake, Note};
+    use serde::{Deserialize, Serialize};
 
     /// Compare the caller's expected ref while holding exclusive access to the lake, then commit.
     /// This does not claim fsync; persist the lake through its existing durable owner before ack.

@@ -115,7 +115,15 @@ Existing repository attribution and notices remain in place.
 cargo-slot test -p agentvfs --features native-history --locked -j 2
 cargo-slot test -p agentvfs-cli --no-default-features --features managed-history --locked -j 2
 cargo-slot test -p agentvfs-cli --no-default-features --features managed-history --test history_cli --locked -j 2
+cargo-slot clippy -p agentvfs-cli -p agentvfs --all-targets --no-default-features --features agentvfs-cli/managed-history --locked -j 2 -- -D warnings
 ```
+
+The supported-profile clippy gate passes. Full all-feature compilation is separately blocked by
+15 pre-existing remote-backend errors plus two warnings (missing reqwest/transport::client and
+artifacts trait/Caps mismatches), reproduced from an untouched archive of default head `10ef8e0`.
+PR CI additionally cannot authenticate to the private native dependency `webfold-ai/iotadb`;
+providing organization-approved dependency-read access is an owner/CI administration boundary,
+not a reason to embed credentials or replace native storage with an in-memory mock.
 
 The library fresh-process test persists changed and ignored synthetic files, exits the owning
 lake session, reopens from a separate OS process, loads/forks/rewinds selected bytes, changes the
