@@ -50,6 +50,7 @@ impl CommandRegistry {
         r.register("echo", CmdScope::Global, Arc::new(builtins::Echo));
         r.register("grep", CmdScope::Global, Arc::new(builtins::Grep));
         r.register("wc", CmdScope::Global, Arc::new(builtins::Wc));
+        r.register("page", CmdScope::Global, Arc::new(builtins::Page));
         r.register("head", CmdScope::Global, Arc::new(builtins::Head));
         r.register("cp", CmdScope::Global, Arc::new(builtins::Cp));
         // TODO: mv, rm, mkdir, find, tail, cut, sort, uniq, jq(-ish), sed(-ish)
@@ -389,6 +390,18 @@ pub(crate) mod builtins {
                 let b = text.len();
                 Ok(Bytes::from(format!("{l} {w} {b}\n")))
             }
+        }
+    }
+
+    /// Read a byte range from a saved result without putting the entire file in the tool response.
+    pub struct Page;
+    #[async_trait]
+    impl Command for Page {
+        async fn run(&self, args: &[String], _stdin: Bytes, ctx: &CommandCtx<'_>) -> Result<Bytes> {
+            let [path, offset, limit] = args else {
+                anyhow::bail!("usage: page PATH OFFSET BYTE_COUNT");
+            };
+            ctx.ws.read_page(&VPath::new(path), offset.parse()?, limit.parse()?).await
         }
     }
 

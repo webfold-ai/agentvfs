@@ -34,6 +34,14 @@ claims; none are measured here.
 The shell is a deliberately small bash subset: pipelines, one redirect, globs and quoting. There are no
 subshells, control flow, environment variables or substitution.
 
+## Managed workspace context
+
+For an authenticated orchestrator serving a single workspace, `serve --fixed-mounts` uses the mount table supplied at startup via the existing configuration or top-level mount options. Each request receives a fresh workspace. A request that attempts to supply mounts receives HTTP 403. Persistent mounts must belong to the workspace served by that instance. The existing orchestrator credential is required.
+
+An agent can redirect tool output to its assigned results directory and request individual byte ranges from a saved result with `page /results/output 0 4096`. The maximum page is 65,536 bytes. RAM and disk implement paging. Other resources report unsupported until they implement bounded reads. The file contains the original bytes. The HTTP text response renders bytes as lossy UTF-8. RAM lasts for one HTTP request. Use an assigned persistent mount when reading across requests.
+
+This addresses the host-defined mount and selective-context patterns in [Strands Shell](https://github.com/strands-agents/shell) and [Stash](https://github.com/strands-agents/stash). The host remains responsible for OS isolation and tenant access to persistent storage.
+
 ## Build
 
 ```bash
