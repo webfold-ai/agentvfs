@@ -28,12 +28,13 @@ def request(port, path, body=None, token=TOKEN):
 
 
 @contextmanager
-def service(binary, results, source, token):
+def service(binary, results, source, token, grants=()):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     with subprocess.Popen([binary, "--mount", f"/inputs=disk:{source}", "serve",
-                           "--port", str(port), "--fixed-mounts", "--results-dir", str(results)],
+                           "--port", str(port), "--fixed-mounts", "--results-dir", str(results),
+                           *(arg for name in grants for arg in ("--allow-command", name))],
                           env={**os.environ, "AGENTVFS_HTTP_TOKEN": token}) as process:
         try:
             deadline = time.monotonic() + 10
@@ -80,6 +81,19 @@ def run(binary):
             assert request(port, "/execute", {"mounts": {"/extra": "ram"}, "cmdline": cmd})[0] == 403
             assert request(port, "/execute", {"cmdline": cmd, "caller": {"tenant": "b"}, "result_mode": "file"})[0] == 403
             assert sorted(first.iterdir()) == before
+        with service(binary, first, source, TOKEN, ("cat", "echo", "grep", "wc")) as port:
+            cmd = "echo 'a|b'|grep 'a|b'|wc -l"
+            status, body = request(port, "/execute", {"cmdline": cmd, "result_mode": "file"})
+            assert status == 200 and json.loads(body)["stdout"].strip() == "1", (status, body)
+            status, body = request(port, "/execute", {"cmdline": "echo '>'"})
+            assert status == 200 and json.loads(body)["stdout"] == ">\n"
+            for cmd in ("cp /inputs/report.json /inputs/published",
+                        "cat /inputs/missing|cp /inputs/report.json /inputs/published",
+                        "echo public>/inputs/published"):
+                status, body = request(port, "/execute", {"cmdline": cmd, "result_mode": "file"})
+                assert status == 403, (cmd, status, body)
+            assert not (source / "published").exists()
+            assert request(port, "/execute", {"cmdline": "echo 'unfinished"})[0] == 422
         (source / "report.json").unlink()
         (source / "buffer").unlink()
         with service(binary, first, source, TOKEN) as port:
@@ -96,6 +110,8 @@ def run(binary):
         with service(binary, second, source, "fixture-workspace-b") as port:
             assert request(port, raw, token="fixture-workspace-b")[0] == 404
         print(f"report bytes={len(PAYLOAD)} preview=256 sha256={hashlib.sha256(PAYLOAD).hexdigest()} reopened byte-for-byte after restart")
+        print("shell: quoted-pipe -> grep -> wc = 1; quoted > is data; unmatched quote=422")
+        print("grants: copy=403; pipeline containing denied copy=403 before first read; redirection=403; no publication")
         print("binary pages=256+256; overwrite=422; mount override=403; foreign bearer=401; separate workspace=404")
 
 

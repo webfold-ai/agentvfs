@@ -45,6 +45,7 @@ use std::{collections::BTreeMap, sync::Arc};
 struct AppState {
     token: Option<String>,
     results: Option<Arc<CallResults>>,
+    commands: Option<Arc<[String]>>,
     fixed_mounts: Option<Arc<BTreeMap<String, String>>>,
 }
 
@@ -84,6 +85,7 @@ pub async fn run(
     port: u16,
     fixed_mounts: Option<BTreeMap<String, String>>,
     results_dir: Option<std::path::PathBuf>,
+    commands: Vec<String>,
 ) -> Result<()> {
     let token = std::env::var("AGENTVFS_HTTP_TOKEN")
         .ok()
@@ -125,6 +127,7 @@ pub async fn run(
         .with_state(AppState {
             token,
             results,
+            commands: (!commands.is_empty()).then(|| commands.into()),
             fixed_mounts: fixed_mounts.map(Arc::new),
         });
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
@@ -223,10 +226,17 @@ async fn execute(
     if let Some(caller) = req.caller {
         ws = ws.caller(caller);
     }
-    let out = ws
-        .execute(&req.cmdline)
-        .await
-        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
+    let out =
+        agentvfs::shell::run_pipeline_with_grants(&ws, &req.cmdline, state.commands.as_deref())
+            .await
+            .map_err(|e| {
+                let status = if e.is::<agentvfs::shell::ShellDenied>() {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                };
+                (status, format!("{e:#}"))
+            })?;
     let result = if req.result_mode == ResultMode::File {
         let store = state
             .results
@@ -263,6 +273,7 @@ mod tests {
         let state = AppState {
             token: Some("fixture".into()),
             results: None,
+            commands: None,
             fixed_mounts: Some(Arc::new(BTreeMap::new())),
         };
         let request = || {

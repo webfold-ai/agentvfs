@@ -80,3 +80,9 @@ and advance by the number of bytes returned. An empty page marks EOF. The shell 
 JSON, text and binary output retain their original bytes. This implements the preview, independent result
 files and later reading behavior of [Strands Stash](https://github.com/strands-agents/stash/blob/d2de98fba4345284281092560f797ddce5f58e86/crates/stash-backend/src/tool_result.rs)
 for AgentVFS command output. The comparison covers stdout. Stash also projects individual MCP content blocks.
+
+With fixed mounts, a host can pass `--allow-command cat --allow-command grep --allow-command wc`.
+Every stage must have a grant before the first stage runs. In this mode redirects are denied;
+a grant for a mutating command such as `cp` explicitly permits its normal writes to writable mounts.
+With no command flags, existing command behavior is preserved. This gate applies to the AgentVFS
+interpreter. The shell accepts adjacent pipe and redirect operators and treats quoted operators as text.
