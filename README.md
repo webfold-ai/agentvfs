@@ -59,3 +59,24 @@ reachable at run time. Dependency licences are listed in
 
 Apache-2.0, see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Prior work this design draws on is listed in [`ATTRIBUTION.md`](ATTRIBUTION.md). Security reports:
 [`SECURITY.md`](SECURITY.md). Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+### Save a tool result and reopen it
+
+Start one authenticated sidecar per workspace with `serve --fixed-mounts --results-dir /absolute/results`.
+Give it an existing private directory on a filesystem that supports hard links and survives sidecar restarts.
+Keep this directory outside caller-writable mounts, including aliases and symlinks. The host owns
+its storage quota and retention. Its orchestrator bearer grants access to all results in that workspace.
+
+Send `{"cmdline":"cat /inputs/report.json","result_mode":"file"}` to the existing `POST /execute`.
+The response includes a preview of the first 256 output bytes (rendered as text) and
+`result.path`, `result.content_type`, and `result.bytes`. Each successful call publishes its own
+complete stdout file, up to 8 MiB. Redirected commands save their ordinary stdout, which is empty.
+File publication failure is reported after execution, so replaying a side-effecting command can repeat
+its effect. Inline execution keeps its previous response. File mode accepts the host workspace identity only.
+
+Use `ls /_tools_results`, `cat <result.path>` or `page <result.path> <offset> <limit>` through
+`/execute`. For binary output use authenticated `GET /results/<filename>?offset=0&limit=65536`
+and advance by the number of bytes returned. An empty page marks EOF. The shell result mount is read-only.
+JSON, text and binary output retain their original bytes. This implements the preview, independent result
+files and later reading behavior of [Strands Stash](https://github.com/strands-agents/stash/blob/d2de98fba4345284281092560f797ddce5f58e86/crates/stash-backend/src/tool_result.rs)
+for AgentVFS command output. The comparison covers stdout. Stash also projects individual MCP content blocks.

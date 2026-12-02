@@ -58,6 +58,9 @@ enum Cmd {
         /// Use only startup mounts in this single-workspace service. Reject request mount overrides.
         #[arg(long)]
         fixed_mounts: bool,
+        /// Publish call output as read-only files in this workspace-owned directory.
+        #[arg(long, requires = "fixed_mounts")]
+        results_dir: Option<std::path::PathBuf>,
     },
     /// (TODO) Expose the workspace as a real FUSE filesystem at PATH (needs the `fuse` feature).
     Mount { path: String },
@@ -116,7 +119,7 @@ async fn run(cli: Cli) -> Result<()> {
                 writeln!(o, "{}\t{}", mp.as_str(), r.id()).context("write")?;
             }
         }
-        Cmd::Serve { port, fixed_mounts } => http::run(port, fixed_mounts.then_some(mounts)).await?,
+        Cmd::Serve { port, fixed_mounts, results_dir } => http::run(port, fixed_mounts.then_some(mounts), results_dir).await?,
         Cmd::Mount { path } => anyhow::bail!("`agentvfs mount {path}` not implemented yet — rebuild with `--features fuse` once the FUSE bridge (the `fuser` crate) is wired"),
         Cmd::Snapshot { path } => {
             let ws = build_workspace(&mounts)?;

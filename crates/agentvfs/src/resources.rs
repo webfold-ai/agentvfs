@@ -21,6 +21,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use std::collections::BTreeMap;
 
+pub mod call_results;
+
 #[cfg(feature = "local_sessions")]
 mod local_sessions;
 #[cfg(feature = "local_sessions")]
