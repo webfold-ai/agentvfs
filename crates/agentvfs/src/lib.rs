@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(snap.files, 2);
         assert_eq!(snap.bytes, 10);
         assert_eq!(snap.mounts_skipped, 0); // RamResource is snapshotable
-        assert!(!tar_bytes.is_empty());
+        assert_ne!(tar_bytes, [] as [u8; 0]);
 
         let dst = Workspace::new().mount("/", Arc::new(RamResource::new()));
         let rest = dst.restore(&tar_bytes[..]).await.expect("restore");
