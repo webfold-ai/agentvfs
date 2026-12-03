@@ -191,6 +191,8 @@ impl Caps {
 /// are **relative to its mountpoint** (already stripped of the mount prefix), root-anchored
 /// (`/foo/bar`). Each impl owns its own auth/config (creds via the mount config / env, or —
 /// for tenant data — by forwarding the [`Caller`] to ferrousgate).
+// async_trait adds #[must_use] to methods already returning a must-use Future.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Resource: Send + Sync {
     /// Short, fixed id, e.g. `"s3"`, `"github"`, `"ram"` — used for command overrides + diagnostics.
@@ -544,7 +546,7 @@ mod tests {
         assert_eq!(snap.files, 2);
         assert_eq!(snap.bytes, 10);
         assert_eq!(snap.mounts_skipped, 0); // RamResource is snapshotable
-        assert!(!tar_bytes.is_empty());
+        assert_ne!(tar_bytes, [] as [u8; 0]);
 
         let dst = Workspace::new().mount("/", Arc::new(RamResource::new()));
         let rest = dst.restore(&tar_bytes[..]).await.expect("restore");

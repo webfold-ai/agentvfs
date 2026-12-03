@@ -21,6 +21,8 @@ pub struct CommandCtx<'a> {
 }
 
 /// A registered command. `run` gets the joined `stdin` of the previous stage (empty for the first).
+// async_trait adds #[must_use] to methods already returning a must-use Future.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Command: Send + Sync {
     async fn run(&self, args: &[String], stdin: Bytes, ctx: &CommandCtx<'_>) -> Result<Bytes>;
