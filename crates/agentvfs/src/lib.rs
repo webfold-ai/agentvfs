@@ -191,6 +191,8 @@ impl Caps {
 /// are **relative to its mountpoint** (already stripped of the mount prefix), root-anchored
 /// (`/foo/bar`). Each impl owns its own auth/config (creds via the mount config / env, or —
 /// for tenant data — by forwarding the [`Caller`] to ferrousgate).
+// async_trait adds #[must_use] to methods already returning a must-use Future.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Resource: Send + Sync {
     /// Short, fixed id, e.g. `"s3"`, `"github"`, `"ram"` — used for command overrides + diagnostics.
