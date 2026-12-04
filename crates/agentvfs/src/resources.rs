@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "local_sessions")]
 mod local_sessions;
 #[cfg(feature = "local_sessions")]
-pub use local_sessions::{ClaudeResource, CodexResource};
+pub use local_sessions::{ClaudeResource, CodexResource, PiResource};
 
 // ── RamResource ─────────────────────────────────────────────────────────────
 

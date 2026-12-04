@@ -9,7 +9,7 @@
 // here — same rationale: `.expect(...)` for setup is fine in test code.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use agentvfs::resources::{ClaudeResource, CodexResource};
+use agentvfs::resources::{ClaudeResource, CodexResource, PiResource};
 use agentvfs::{Caller, Resource, VPath, Workspace};
 use bytes::Bytes;
 use std::sync::Arc;
@@ -204,6 +204,98 @@ async fn claude_resource_ignores_caller_identity() {
     assert!(String::from_utf8(bytes.to_vec())
         .expect("utf8")
         .contains("hello"));
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Pi sessions live under `~/.pi/agent/sessions/<encoded-project>/<timestamp>_<uuid>.jsonl` and
+/// keep the chat turn in a `message` envelope with the role inside it. The views must split a Pi
+/// turn into its message text, its tool calls and its thinking — the same four views Claude and
+/// Codex expose — so that an agent never has to open the raw JSONL itself.
+#[tokio::test]
+async fn pi_resource_mounts_and_serves_parsed_views() {
+    let root = std::env::temp_dir().join(format!("agentvfs-it-pi-{}", nonce()));
+    let dir = root.join("--home-ctown-orca-workspaces-demo--");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(
+        dir.join("2026-10-04T09-33-18-871Z_01a10642-ba96-757a-bc02-5e2b56d06e23.jsonl"),
+        concat!(
+            "{\"type\":\"session\",\"version\":3,\"id\":\"01a10642\",\"timestamp\":\"t0\",\"cwd\":\"/home/ctown/orca/workspaces/demo\"}\n",
+            "{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"t1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"do the thing\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"m2\",\"parentId\":\"m1\",\"timestamp\":\"t2\",\"message\":{\"role\":\"assistant\",\"content\":[",
+            "{\"type\":\"thinking\",\"thinking\":\"plan first\",\"thinkingSignature\":\"sig\"},",
+            "{\"type\":\"text\",\"text\":\"on it\"},",
+            "{\"type\":\"toolCall\",\"id\":\"call_1\",\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}]}}\n",
+        ),
+    )
+    .expect("write session");
+
+    let ws = Workspace::new().mount(
+        "/pi",
+        Arc::new(PiResource::from_root(&root)) as Arc<dyn Resource>,
+    );
+
+    let mut names: Vec<String> = ws
+        .list(&VPath::new(
+            "/pi/sessions/--home-ctown-orca-workspaces-demo--/2026-10-04T09-33-18-871Z_01a10642-ba96-757a-bc02-5e2b56d06e23",
+        ))
+        .await
+        .expect("list session dir")
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "messages.jsonl".to_owned(),
+            "raw.jsonl".to_owned(),
+            "thinking.jsonl".to_owned(),
+            "tool_use.jsonl".to_owned(),
+        ]
+    );
+
+    let messages = ws
+        .read(&VPath::new(
+            "/pi/sessions/--home-ctown-orca-workspaces-demo--/2026-10-04T09-33-18-871Z_01a10642-ba96-757a-bc02-5e2b56d06e23/messages.jsonl",
+        ))
+        .await
+        .expect("read messages");
+    let text = String::from_utf8(messages.to_vec()).expect("utf8");
+    assert_eq!(text.lines().count(), 2, "user + assistant, session dropped");
+    assert!(text.contains("\"role\":\"user\""));
+    assert!(text.contains("do the thing"));
+    assert!(text.contains("on it"));
+
+    let tools = ws
+        .read(&VPath::new(
+            "/pi/sessions/--home-ctown-orca-workspaces-demo--/2026-10-04T09-33-18-871Z_01a10642-ba96-757a-bc02-5e2b56d06e23/tool_use.jsonl",
+        ))
+        .await
+        .expect("read tool_use");
+    let text = String::from_utf8(tools.to_vec()).expect("utf8");
+    assert_eq!(text.lines().count(), 1, "one toolCall block");
+    assert!(text.contains("\"name\":\"bash\""));
+    assert!(text.contains("call_1"));
+
+    let thinking = ws
+        .read(&VPath::new(
+            "/pi/sessions/--home-ctown-orca-workspaces-demo--/2026-10-04T09-33-18-871Z_01a10642-ba96-757a-bc02-5e2b56d06e23/thinking.jsonl",
+        ))
+        .await
+        .expect("read thinking");
+    let text = String::from_utf8(thinking.to_vec()).expect("utf8");
+    assert_eq!(text.lines().count(), 1, "one thinking block");
+    assert!(text.contains("plan first"));
+
+    // Read-only, like every session tree.
+    let write_err = ws
+        .write(
+            &VPath::new("/pi/sessions/--home-ctown-orca-workspaces-demo--/2026-10-04T09-33-18-871Z_01a10642-ba96-757a-bc02-5e2b56d06e23/messages.jsonl"),
+            Bytes::from_static(b"tampered"),
+        )
+        .await;
+    assert!(write_err.is_err());
 
     std::fs::remove_dir_all(&root).ok();
 }

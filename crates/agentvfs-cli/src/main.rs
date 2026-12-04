@@ -226,12 +226,18 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
         #[cfg(feature = "local_sessions")]
         None if spec == "codex" => Ok(Arc::new(agentvfs::resources::CodexResource::new()?)),
         #[cfg(feature = "local_sessions")]
+        None if spec == "pi" => Ok(Arc::new(agentvfs::resources::PiResource::new()?)),
+        #[cfg(feature = "local_sessions")]
         Some(("claude", root)) if !root.is_empty() => {
             Ok(Arc::new(agentvfs::resources::ClaudeResource::from_root(root)))
         }
         #[cfg(feature = "local_sessions")]
         Some(("codex", root)) if !root.is_empty() => {
             Ok(Arc::new(agentvfs::resources::CodexResource::from_root(root)))
+        }
+        #[cfg(feature = "local_sessions")]
+        Some(("pi", root)) if !root.is_empty() => {
+            Ok(Arc::new(agentvfs::resources::PiResource::from_root(root)))
         }
         #[cfg(feature = "disk")]
         Some(("disk", root)) => Ok(Arc::new(agentvfs::resources::DiskResource::new(root))),
@@ -302,7 +308,9 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
                     hint.push_str(", `mem:<mem-server-url>` (e.g. `mem:http://mem-server:7785`)");
                 }
                 if cfg!(feature = "local_sessions") {
-                    hint.push_str(", `claude[:/session/root]`, `codex[:/session/root]`");
+                    hint.push_str(
+                        ", `claude[:/session/root]`, `codex[:/session/root]`, `pi[:/session/root]`",
+                    );
                 }
                 hint
             }

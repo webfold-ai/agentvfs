@@ -17,6 +17,7 @@ const VIEWS: [&str; 4] = [
 enum Format {
     Claude,
     Codex,
+    Pi,
 }
 
 struct SessionTree {
@@ -28,6 +29,8 @@ struct SessionTree {
 pub struct ClaudeResource(SessionTree);
 /// Read Codex rollouts below `~/.codex/sessions`.
 pub struct CodexResource(SessionTree);
+/// Read Pi sessions below `~/.pi/agent/sessions`.
+pub struct PiResource(SessionTree);
 
 impl ClaudeResource {
     /// Uses the current user's HOME. Mount at `/claude`.
@@ -52,6 +55,19 @@ impl CodexResource {
         Self(SessionTree {
             root: root.into(),
             format: Format::Codex,
+        })
+    }
+}
+impl PiResource {
+    /// Uses the current user's HOME. Mount at `/pi`.
+    pub fn new() -> Result<Self> {
+        Ok(Self::from_root(home()?.join(".pi/agent/sessions")))
+    }
+    /// Override the session root, useful for tests and nonstandard installations.
+    pub fn from_root(root: impl Into<PathBuf>) -> Self {
+        Self(SessionTree {
+            root: root.into(),
+            format: Format::Pi,
         })
     }
 }
@@ -185,7 +201,8 @@ impl SessionTree {
                 && Path::new(&name)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
-                && (matches!(self.format, Format::Claude) || name.starts_with("rollout-"))
+                && (matches!(self.format, Format::Claude | Format::Pi)
+                    || name.starts_with("rollout-"))
             {
                 out.push(DirEntry {
                     name: name.trim_end_matches(".jsonl").into(),
@@ -286,6 +303,33 @@ fn parse_message(format: Format, v: &Value) -> Option<Value> {
                 .unwrap_or_else(|| payload.get("author").cloned().unwrap_or(Value::Null));
             Some(json!({"timestamp":v.get("timestamp"), "role":role, "text":text.join("\n")}))
         }
+        // Pi keeps the chat turn in a `message` envelope with the role inside it, exactly like
+        // Claude does — but Pi's blocks are `text`/`thinking`/`toolCall` rather than Claude's
+        // `text`/`thinking`/`tool_use`. Only the user and assistant turns are chat turns; the
+        // `system` turn carries the harness preamble, which belongs in `raw.jsonl`, not in the
+        // message view.
+        Format::Pi => {
+            let role = v.get("message")?.get("role")?.as_str()?;
+            if role != "user" && role != "assistant" {
+                return None;
+            }
+            let content = v.get("message")?.get("content")?;
+            let text: Vec<&str> = match content {
+                Value::String(s) => vec![s],
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if text.is_empty() {
+                return None;
+            }
+            Some(
+                json!({"timestamp":v.get("timestamp"), "id":v.get("id"), "role":role, "text":text.join("\n")}),
+            )
+        }
     }
 }
 
@@ -335,6 +379,32 @@ fn parse_tool_use(format: Format, v: &Value) -> Option<Value> {
                 "name":p.get("name"), "arguments":p.get("arguments"), "output":p.get("output")}),
             )
         }
+        // Pi's tool activity is a `toolCall` block inside the assistant turn (the call) and a
+        // `toolResult` block inside the result turn (the answer).
+        Format::Pi => {
+            let blocks = v.get("message")?.get("content")?.as_array()?;
+            let tools: Vec<Value> = blocks
+                .iter()
+                .filter(|b| {
+                    matches!(
+                        b.get("type").and_then(Value::as_str),
+                        Some("toolCall" | "toolResult")
+                    )
+                })
+                .map(|b| {
+                    json!({"type":b.get("type"), "id":b.get("id"), "name":b.get("name"),
+                    "arguments":b.get("arguments"), "content":b.get("content"),
+                    "toolCallId":b.get("toolCallId"), "isError":b.get("isError")})
+                })
+                .collect();
+            if tools.is_empty() {
+                None
+            } else {
+                Some(
+                    json!({"timestamp":v.get("timestamp"), "message_id":v.get("id"), "tools":tools}),
+                )
+            }
+        }
     }
 }
 
@@ -375,6 +445,23 @@ fn parse_thinking(format: Format, v: &Value) -> Option<Value> {
                 return None;
             }
             Some(json!({"timestamp":v.get("timestamp"), "summary":summary, "content":content}))
+        }
+        // Pi's thinking block carries the text under `thinking` (with an opaque signature beside
+        // it), inside the assistant turn's `message` envelope.
+        Format::Pi => {
+            let blocks = v.get("message")?.get("content")?.as_array()?;
+            let text: Vec<&str> = blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("thinking"))
+                .filter_map(|b| b.get("thinking").and_then(Value::as_str))
+                .collect();
+            if text.is_empty() {
+                None
+            } else {
+                Some(
+                    json!({"timestamp":v.get("timestamp"), "message_id":v.get("id"), "text":text.join("\n")}),
+                )
+            }
         }
     }
 }
@@ -426,6 +513,7 @@ macro_rules! impl_resource {
 }
 impl_resource!(ClaudeResource, "claude");
 impl_resource!(CodexResource, "codex");
+impl_resource!(PiResource, "pi");
 
 #[cfg(test)]
 mod tests {
