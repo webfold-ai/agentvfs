@@ -2966,7 +2966,7 @@ dependencies = [
 [[package]]
 name = "telos-shell"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/telos?rev=cbde341e7345ab420b35a7ca040bf1a5e290f06f#cbde341e7345ab420b35a7ca040bf1a5e290f06f"
+source = "git+https://github.com/webfold-ai/telos?rev=5cd081e3cfd2717899a9e54a8a0287425d3eaed7#5cd081e3cfd2717899a9e54a8a0287425d3eaed7"
 
 [[package]]
 name = "tempfile"
