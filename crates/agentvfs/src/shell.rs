@@ -21,6 +21,8 @@ pub struct CommandCtx<'a> {
 }
 
 /// A registered command. `run` gets the joined `stdin` of the previous stage (empty for the first).
+// async_trait adds #[must_use] to methods already returning a must-use Future.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Command: Send + Sync {
     async fn run(&self, args: &[String], stdin: Bytes, ctx: &CommandCtx<'_>) -> Result<Bytes>;
@@ -36,7 +38,7 @@ pub enum CmdScope {
     ResourceExt { resource: String, ext: String },
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct CommandRegistry {
     cmds: HashMap<(String, CmdScope), Arc<dyn Command>>,
 }
@@ -50,6 +52,7 @@ impl CommandRegistry {
         r.register("echo", CmdScope::Global, Arc::new(builtins::Echo));
         r.register("grep", CmdScope::Global, Arc::new(builtins::Grep));
         r.register("wc", CmdScope::Global, Arc::new(builtins::Wc));
+        r.register("page", CmdScope::Global, Arc::new(builtins::Page));
         r.register("head", CmdScope::Global, Arc::new(builtins::Head));
         r.register("cp", CmdScope::Global, Arc::new(builtins::Cp));
         // TODO: mv, rm, mkdir, find, tail, cut, sort, uniq, jq(-ish), sed(-ish)
@@ -95,119 +98,45 @@ pub struct ExecOutput {
     pub redirected_to: Option<VPath>,
 }
 
-struct Stage {
-    name: String,
-    args: Vec<String>,
-}
+pub use telos_shell::ShellDenied;
 
-/// Parse + run `cmd args | cmd args [> /path]` against `ws`.
 pub async fn run_pipeline(ws: &Workspace, cmdline: &str) -> Result<ExecOutput> {
-    let (stages, redirect) = parse(cmdline)?;
-    if stages.is_empty() {
-        return Ok(ExecOutput {
-            stdout: Bytes::new(),
-            redirected_to: None,
-        });
-    }
-    let ctx = CommandCtx {
-        ws,
-        caller: ws_caller(ws),
-    };
-    let mut stdin = Bytes::new();
-    for stage in &stages {
-        // glob-expand args against the VFS
-        let expanded = expand_globs(ws, &stage.args).await;
-        // pick a command, applying a per-(resource,ext) override based on the first path-ish arg
-        let (res_id, ext) = first_path_hint(ws, &expanded);
-        let cmd = ws_registry(ws)
-            .lookup(&stage.name, res_id.as_deref(), ext.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("agentvfs: command not found: {}", stage.name))?;
-        stdin = cmd.run(&expanded, stdin, &ctx).await?;
-    }
-    if let Some(path) = redirect {
-        ws.write(&path, stdin).await?;
-        Ok(ExecOutput {
-            stdout: Bytes::new(),
-            redirected_to: Some(path),
-        })
-    } else {
-        Ok(ExecOutput {
-            stdout: stdin,
-            redirected_to: None,
-        })
-    }
+    run_pipeline_with_grants(ws, cmdline, None).await
 }
 
-// `Workspace` keeps `commands`/`caller` private; expose them to this module via these shims
-// (they live here so `lib.rs` stays tidy — `pub(crate)` accessors would do the same job).
-fn ws_registry(ws: &Workspace) -> &CommandRegistry {
-    // SAFETY-free: just a private field accessor — see `Workspace`. (Kept as a fn so the field
-    // can stay private; if you'd rather, make `Workspace::commands`/`caller` `pub(crate)`.)
-    ws_internals(ws).0
-}
-fn ws_caller(ws: &Workspace) -> &Caller {
-    ws_internals(ws).1
-}
-fn ws_internals(ws: &Workspace) -> (&CommandRegistry, &Caller) {
-    // `Workspace` is defined in the same crate; expose its fields here.
-    (&ws.commands, &ws.caller)
+pub async fn run_pipeline_with_grants(
+    ws: &Workspace,
+    cmdline: &str,
+    grants: Option<&[String]>,
+) -> Result<ExecOutput> {
+    let (stdout, redirect) = telos_shell::run_pipeline(ws, cmdline, grants).await?;
+    Ok(ExecOutput {
+        stdout,
+        redirected_to: redirect.as_deref().map(VPath::new),
+    })
 }
 
-fn parse(cmdline: &str) -> Result<(Vec<Stage>, Option<VPath>)> {
-    let toks = tokenize(cmdline);
-    // pull a trailing `> path`
-    let (toks, redirect) = match toks.as_slice() {
-        [.., r, p] if r == ">" => (toks[..toks.len() - 2].to_vec(), Some(VPath::new(p))),
-        _ => (toks, None),
-    };
-    if toks.iter().any(|t| t == ">") {
-        anyhow::bail!("agentvfs: only a single trailing `> /path` redirect is supported");
-    }
-    let mut stages = Vec::new();
-    for piece in toks.split(|t| t == "|") {
-        if piece.is_empty() {
-            anyhow::bail!("agentvfs: empty pipeline stage");
-        }
-        stages.push(Stage {
-            name: piece[0].clone(),
-            args: piece[1..].to_vec(),
-        });
-    }
-    Ok((stages, redirect))
-}
+impl telos_shell::PipelineHost for Workspace {
+    type Buffer = Bytes;
+    type Error = anyhow::Error;
 
-/// Whitespace tokeniser with single/double quoting (no escapes — v1). `'a b'` / `"a b"` → one token.
-fn tokenize(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut started = false;
-    for ch in s.chars() {
-        match (quote, ch) {
-            (Some(q), c) if c == q => {
-                quote = None;
-            }
-            (Some(_), c) => cur.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(ch);
-                started = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if started {
-                    out.push(std::mem::take(&mut cur));
-                    started = false;
-                }
-            }
-            (None, c) => {
-                cur.push(c);
-                started = true;
-            }
-        }
+    async fn command(&self, name: &str, args: &[String], stdin: Bytes) -> Result<Bytes> {
+        let expanded = expand_globs(self, args).await;
+        let (resource, ext) = first_path_hint(self, &expanded);
+        let cmd = self
+            .commands
+            .lookup(name, resource.as_deref(), ext.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("agentvfs: command not found: {name}"))?;
+        let ctx = CommandCtx {
+            ws: self,
+            caller: &self.caller,
+        };
+        cmd.run(&expanded, stdin, &ctx).await
     }
-    if started {
-        out.push(cur);
+
+    async fn redirect(&self, path: &str, bytes: Bytes) -> Result<()> {
+        self.write(&VPath::new(path), bytes).await
     }
-    out
 }
 
 /// Expand any arg containing a glob metachar by `list`ing the parent dir in the VFS and matching.
@@ -326,7 +255,21 @@ pub(crate) mod builtins {
             _stdin: Bytes,
             _ctx: &CommandCtx<'_>,
         ) -> Result<Bytes> {
-            Ok(Bytes::from(format!("{}\n", args.join(" "))))
+            let mut newline = true;
+            let mut words = args;
+            while let Some((flag, rest)) = words.split_first() {
+                match flag.as_str() {
+                    "-n" => newline = false,
+                    "-E" => {}
+                    _ => break,
+                }
+                words = rest;
+            }
+            let mut output = words.join(" ");
+            if newline {
+                output.push('\n');
+            }
+            Ok(Bytes::from(output))
         }
     }
 
@@ -389,6 +332,20 @@ pub(crate) mod builtins {
                 let b = text.len();
                 Ok(Bytes::from(format!("{l} {w} {b}\n")))
             }
+        }
+    }
+
+    /// Read a byte range from a saved result without putting the entire file in the tool response.
+    pub struct Page;
+    #[async_trait]
+    impl Command for Page {
+        async fn run(&self, args: &[String], _stdin: Bytes, ctx: &CommandCtx<'_>) -> Result<Bytes> {
+            let [path, offset, limit] = args else {
+                anyhow::bail!("usage: page PATH OFFSET BYTE_COUNT");
+            };
+            ctx.ws
+                .read_page(&VPath::new(path), offset.parse()?, limit.parse()?)
+                .await
         }
     }
 

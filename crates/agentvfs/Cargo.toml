@@ -9,6 +9,7 @@ description = "A virtual filesystem for AI agents: mount RAM, disk, local sessio
 publish = false
 
 [dependencies]
+telos-shell = { git = "https://github.com/webfold-ai/telos", rev = "cbde341e7345ab420b35a7ca040bf1a5e290f06f", default-features = false }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -19,6 +20,9 @@ bytes = { workspace = true }
 futures = { workspace = true }
 glob = { workspace = true }
 tar = { workspace = true }
+blake3 = "1"
+fs2 = { version = "0.4", optional = true }
+iotadb-native = { package = "iotadb", git = "https://github.com/webfold-ai/iotadb", rev = "4a96b3a03a55f9c8117b87e99c109ba7beaccd43", default-features = false, optional = true }
 # feature-gated backends + surfaces:
 # 2026-09-28: switch from reqwest (which workspace doesn't have anymore — substrate directive
 # is "transport replaces reqwest") to the workspace `transport` crate. The upstream
@@ -29,6 +33,7 @@ object_store = { workspace = true, optional = true }
 
 [features]
 default = ["disk"]
+native-history = ["dep:iotadb-native", "dep:fs2"] # real caller-owned Lorelake/codeface restore points
 disk = []                       # the local-dir Resource (real)
 local_sessions = []             # read-only local Claude/Codex JSONL views; no network
 s3 = ["dep:object_store"]                # S3-compatible Resource (RustFS/R2/Wasabi/SeaweedFS/AWS) — real
