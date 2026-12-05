@@ -440,7 +440,9 @@ fn build_resource(spec: &str) -> Result<Arc<dyn agentvfs::Resource>> {
                     hint.push_str(", `mem:<mem-server-url>` (e.g. `mem:http://mem-server:7785`)");
                 }
                 if cfg!(feature = "local_sessions") {
-                    hint.push_str(", `claude[:/session/root]`, `codex[:/session/root]`");
+                    hint.push_str(
+                        ", `claude[:/session/root]`, `codex[:/session/root]`, `pi[:/session/root]`",
+                    );
                 }
                 hint
             }
