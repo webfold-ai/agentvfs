@@ -22,6 +22,6 @@ version under a non-OSI licence exists in the project's history. The current lic
 
 ## Owner confirmations
 
-- The copyright holder and year for `NOTICE` are: `<<COPYRIGHT HOLDER AND YEAR - owner to confirm>>`.
+- The copyright holder and year for `NOTICE` are: `2026 TWN Group Pty Ltd`.
 - Everyone who contributed during the MIT and FSL periods agreed to the move to Apache-2.0.
 - `.cargo/audit.toml` came from another in-house project of the same owner.
