@@ -9,7 +9,7 @@ description = "A virtual filesystem for AI agents: mount RAM, disk, local sessio
 publish = false
 
 [dependencies]
-telos-shell = { git = "https://github.com/webfold-ai/telos", rev = "5cd081e3cfd2717899a9e54a8a0287425d3eaed7", default-features = false }
+telos-shell = { git = "https://github.com/webfold-ai/telos", tag = "v0.1.0", default-features = false }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
