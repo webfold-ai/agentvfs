@@ -21,6 +21,7 @@ dependencies = [
  "glob",
  "iotadb",
  "object_store",
+ "rustix",
  "serde",
  "serde_json",
  "tar",

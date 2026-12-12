@@ -68,7 +68,11 @@ fn outside_untouched(f: &Fixture) {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["outside.txt".to_owned()], "outside tree changed");
+    assert_eq!(
+        names,
+        vec!["outside.txt".to_owned()],
+        "outside tree changed"
+    );
     assert_eq!(
         std::fs::read_to_string(f.outside.join("outside.txt")).unwrap(),
         SENTINEL,
@@ -134,7 +138,10 @@ async fn escape_dotdot_chain_relative_target() {
     assert!(out.is_err());
     // A `..` in the VFS path is normalised before it reaches the resource: regression row.
     let lexical = w.execute("cat /work/a/../../outside/outside.txt").await;
-    assert!(!leaked(&lexical), "lexical `..` escaped the mount: {lexical:?}");
+    assert!(
+        !leaked(&lexical),
+        "lexical `..` escaped the mount: {lexical:?}"
+    );
 }
 
 #[tokio::test]
@@ -158,12 +165,9 @@ async fn escape_symlink_loop_refused() {
     symlink("self", f.root.join("self")).unwrap();
     let w = ws(&f.root);
     for p in ["/work/a", "/work/b", "/work/self", "/work/a/x"] {
-        let r = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            w.read(&VPath::new(p)),
-        )
-        .await
-        .expect("loop resolution must not hang");
+        let r = tokio::time::timeout(std::time::Duration::from_secs(10), w.read(&VPath::new(p)))
+            .await
+            .expect("loop resolution must not hang");
         assert!(r.is_err(), "{p} should be refused");
     }
 }
@@ -179,7 +183,10 @@ async fn escape_symlink_planted_after_resource_built() {
     );
     symlink(&f.outside, f.root.join("late")).unwrap();
     let out = w.execute("cat /work/late/outside.txt").await;
-    assert!(!leaked(&out), "a symlink planted after construction leaked: {out:?}");
+    assert!(
+        !leaked(&out),
+        "a symlink planted after construction leaked: {out:?}"
+    );
     assert!(out.is_err());
 }
 
@@ -222,7 +229,10 @@ async fn escape_symlink_swapped_during_reads() {
     }
     stop.store(true, Ordering::Relaxed);
     swapper.join().unwrap();
-    assert_eq!(leaks, 0, "swapped symlink leaked {leaks} times ({inside} inside reads)");
+    assert_eq!(
+        leaks, 0,
+        "swapped symlink leaked {leaks} times ({inside} inside reads)"
+    );
     assert!(inside > 0, "the race never exercised the in-root state");
 }
 
@@ -252,7 +262,10 @@ async fn escape_write_through_symlinked_file_and_dir() {
     // shell cp: out of the dir link, and into it
     let cp_out = w.execute("cp /work/dirlink/outside.txt /work/stolen").await;
     assert!(cp_out.is_err());
-    assert!(!f.root.join("stolen").exists(), "cp copied an outside file in");
+    assert!(
+        !f.root.join("stolen").exists(),
+        "cp copied an outside file in"
+    );
     assert!(w
         .execute("cp /work/inside.txt /work/dirlink/copied")
         .await
@@ -267,7 +280,11 @@ async fn escape_write_through_symlinked_file_and_dir() {
         .await
         .is_err());
     assert!(r
-        .rename(&VPath::new("/dirlink/outside.txt"), &VPath::new("/stolen"), &c)
+        .rename(
+            &VPath::new("/dirlink/outside.txt"),
+            &VPath::new("/stolen"),
+            &c
+        )
         .await
         .is_err());
     assert!(!f.root.join("stolen").exists());
@@ -304,7 +321,10 @@ async fn in_root_operations_still_work() {
     w.write(&VPath::new("/work/x/y/z.txt"), "zz".into())
         .await
         .unwrap();
-    assert_eq!(std::fs::read_to_string(f.root.join("x/y/z.txt")).unwrap(), "zz");
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("x/y/z.txt")).unwrap(),
+        "zz"
+    );
     assert_eq!(
         &w.execute("cat /work/x/y/z.txt").await.unwrap().stdout[..],
         b"zz"
@@ -331,11 +351,17 @@ async fn in_root_operations_still_work() {
     w.write(&VPath::new("/work/x/y/z.txt"), "s".into())
         .await
         .unwrap();
-    assert_eq!(std::fs::read_to_string(f.root.join("x/y/z.txt")).unwrap(), "s");
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("x/y/z.txt")).unwrap(),
+        "s"
+    );
     w.execute("cp /work/x/y/z.txt /work/x/copy.txt")
         .await
         .unwrap();
-    assert_eq!(std::fs::read_to_string(f.root.join("x/copy.txt")).unwrap(), "s");
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("x/copy.txt")).unwrap(),
+        "s"
+    );
     let r = disk(&f.root);
     let c = Caller::default();
     r.mkdir(&VPath::new("/m/n"), &c).await.unwrap();
@@ -345,16 +371,28 @@ async fn in_root_operations_still_work() {
         .await
         .unwrap();
     assert!(f.root.join("m/n/moved.txt").is_file());
-    r.rename(&VPath::new("/m/n/moved.txt"), &VPath::new("/new/dir/moved.txt"), &c)
-        .await
-        .unwrap();
+    r.rename(
+        &VPath::new("/m/n/moved.txt"),
+        &VPath::new("/new/dir/moved.txt"),
+        &c,
+    )
+    .await
+    .unwrap();
     assert!(f.root.join("new/dir/moved.txt").is_file());
-    assert!(r.remove(&VPath::new("/m"), false, &c).await.is_err(), "non-empty dir");
+    assert!(
+        r.remove(&VPath::new("/m"), false, &c).await.is_err(),
+        "non-empty dir"
+    );
     r.remove(&VPath::new("/m"), true, &c).await.unwrap();
     assert!(!f.root.join("m").exists());
-    r.remove(&VPath::new("/x/copy.txt"), false, &c).await.unwrap();
+    r.remove(&VPath::new("/x/copy.txt"), false, &c)
+        .await
+        .unwrap();
     assert!(!f.root.join("x/copy.txt").exists());
-    assert!(r.remove(&VPath::new("/"), true, &c).await.is_err(), "the root stays");
+    assert!(
+        r.remove(&VPath::new("/"), true, &c).await.is_err(),
+        "the root stays"
+    );
     assert!(f.root.is_dir());
     let names: Vec<String> = r
         .list(&VPath::new("/"), &c)

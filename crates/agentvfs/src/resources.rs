@@ -265,7 +265,23 @@ mod disk {
     use bytes::Bytes;
     use std::path::{Path, PathBuf};
 
-    /// A real local directory, sandboxed to `root` (VFS paths are normalised, so `..` can't escape).
+    /// A real local directory, confined to `root`.
+    ///
+    /// **Containment (item 489 step 4).** VFS paths are normalised, so a `..` in the request can't
+    /// climb out, but that is lexical only: a symlink planted inside the root (by a restore, an
+    /// unpacked archive, a checkout, or another process) used to be followed by `tokio::fs`. Every
+    /// operation now resolves the path the way telos `path_jail` (`resolve_within`, in
+    /// `telos-agent/src/tools/path_jail.rs`) says it must be resolved: component by component, never
+    /// lexically. Of that model's two answers to a symlink component ("contain" or "refuse"), this
+    /// resource takes **refuse**, matching `capture_logical`, which already refuses symlinks.
+    ///
+    /// Unlike `resolve_within`, which resolves and then hands a path to the caller, the walk here is
+    /// fd-anchored: the root is opened once (an operator-chosen path, so it may itself go through
+    /// symlinks), then each component is `openat`-ed from its parent's fd with `O_NOFOLLOW`, and the
+    /// final operation (`openat`, `statat`, `mkdirat`, `unlinkat`, `renameat`) is applied to the
+    /// parent fd. A symlink swapped in after any check is never followed, because there is no
+    /// check-then-reopen-by-path step. Removing or renaming a symlink acts on the link itself, which
+    /// stays inside the root. Non-unix builds refuse every disk operation (fail closed).
     pub struct DiskResource {
         root: PathBuf,
     }
@@ -275,16 +291,292 @@ mod disk {
         pub fn new(root: impl Into<PathBuf>) -> Self {
             Self { root: root.into() }
         }
-        fn host(&self, p: &VPath) -> PathBuf {
-            // p is `/foo/bar` (already normalised); strip the leading `/` and join under root.
-            self.root.join(p.as_str().trim_start_matches('/'))
+
+        /// The components of a normalised VFS path, each one name (never empty, `.` or `..`).
+        fn names(p: &VPath) -> Result<Vec<String>> {
+            p.as_str()
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    anyhow::ensure!(s != "." && s != "..", "disk: invalid path component {s:?}");
+                    Ok(s.to_owned())
+                })
+                .collect()
         }
-        fn kind_of(meta: &std::fs::Metadata) -> FileKind {
-            if meta.is_dir() {
-                FileKind::Dir
+
+        /// Run one blocking, fd-anchored operation against the root.
+        async fn jailed<T: Send + 'static>(
+            &self,
+            op: impl FnOnce(&Path) -> Result<T> + Send + 'static,
+        ) -> Result<T> {
+            let root = self.root.clone();
+            tokio::task::spawn_blocking(move || op(&root)).await?
+        }
+    }
+
+    fn kind(is_dir: bool) -> FileKind {
+        if is_dir {
+            FileKind::Dir
+        } else {
+            FileKind::File
+        }
+    }
+
+    /// The fd-anchored walk. Every function takes the configured root and the path's components.
+    #[cfg(unix)]
+    mod jail {
+        use crate::Result;
+        use anyhow::Context;
+        use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, Stat};
+        use rustix::io::Errno;
+        use std::ffi::{CStr, CString};
+        use std::io::{Read, Seek, Write};
+        use std::os::fd::OwnedFd;
+        use std::path::Path;
+
+        fn dir_flags() -> OFlags {
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+        }
+
+        pub(super) fn file_type(st: &Stat) -> FileType {
+            FileType::from_raw_mode(st.st_mode)
+        }
+
+        fn io(name: &str, e: Errno) -> anyhow::Error {
+            anyhow::Error::from(std::io::Error::from(e)).context(format!("disk: {name:?}"))
+        }
+
+        /// The error for a failed `openat`: name the symlink refusal when that is the cause.
+        fn refuse(dir: &OwnedFd, name: &str, e: Errno) -> anyhow::Error {
+            let is_link = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|st| file_type(&st) == FileType::Symlink);
+            if is_link {
+                anyhow::anyhow!("disk: {name:?} is a symlink; DiskResource refuses symlinks")
             } else {
-                FileKind::File
+                io(name, e)
             }
+        }
+
+        /// The root is the operator's choice, so it is opened following symlinks; nothing below it is.
+        fn open_root(root: &Path) -> Result<OwnedFd> {
+            fs::open(
+                root,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .with_context(|| format!("disk: cannot open the resource root {}", root.display()))
+        }
+
+        /// Descend `names` from `dir`; each must be a real directory. `create` makes missing ones.
+        fn walk(dir: OwnedFd, names: &[String], create: bool) -> Result<OwnedFd> {
+            let mut cur = dir;
+            for name in names {
+                let name = name.as_str();
+                cur = match fs::openat(&cur, name, dir_flags(), Mode::empty()) {
+                    Ok(fd) => fd,
+                    Err(Errno::NOENT) if create => {
+                        match fs::mkdirat(&cur, name, Mode::from_raw_mode(0o777)) {
+                            Ok(()) | Err(Errno::EXIST) => {}
+                            Err(e) => return Err(io(name, e)),
+                        }
+                        fs::openat(&cur, name, dir_flags(), Mode::empty())
+                            .map_err(|e| refuse(&cur, name, e))?
+                    }
+                    Err(e) => return Err(refuse(&cur, name, e)),
+                };
+            }
+            Ok(cur)
+        }
+
+        /// The parent directory's fd and the leaf name. The root itself has no parent.
+        fn parent<'a>(
+            root: &Path,
+            names: &'a [String],
+            create: bool,
+        ) -> Result<(OwnedFd, &'a str)> {
+            let Some((leaf, dirs)) = names.split_last() else {
+                anyhow::bail!("disk: the resource root itself cannot be the target");
+            };
+            Ok((walk(open_root(root)?, dirs, create)?, leaf.as_str()))
+        }
+
+        /// `(is_dir, size, mtime seconds)`, from `lstat`; a symlink leaf is refused.
+        pub(super) fn stat(root: &Path, names: &[String]) -> Result<(bool, u64, Option<String>)> {
+            let st = if names.is_empty() {
+                fs::fstat(open_root(root)?)?
+            } else {
+                let (dir, leaf) = parent(root, names, false)?;
+                let st =
+                    fs::statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|e| io(leaf, e))?;
+                anyhow::ensure!(
+                    file_type(&st) != FileType::Symlink,
+                    "disk: {leaf:?} is a symlink; DiskResource refuses symlinks"
+                );
+                st
+            };
+            Ok((
+                file_type(&st) == FileType::Directory,
+                u64::try_from(st.st_size).unwrap_or(0),
+                u64::try_from(st.st_mtime).ok().map(|s| s.to_string()),
+            ))
+        }
+
+        /// Open a regular file for reading. `O_NONBLOCK` keeps a FIFO from hanging the open.
+        fn open_file(root: &Path, names: &[String]) -> Result<std::fs::File> {
+            let (dir, leaf) = parent(root, names, false)?;
+            let fd = fs::openat(
+                &dir,
+                leaf,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .map_err(|e| refuse(&dir, leaf, e))?;
+            anyhow::ensure!(
+                file_type(&fs::fstat(&fd)?) == FileType::RegularFile,
+                "disk: {leaf:?} is not a regular file"
+            );
+            Ok(std::fs::File::from(fd))
+        }
+
+        pub(super) fn read(root: &Path, names: &[String]) -> Result<Vec<u8>> {
+            let mut out = Vec::new();
+            open_file(root, names)?.read_to_end(&mut out)?;
+            Ok(out)
+        }
+
+        pub(super) fn read_page(
+            root: &Path,
+            names: &[String],
+            offset: u64,
+            limit: usize,
+        ) -> Result<Vec<u8>> {
+            let mut file = open_file(root, names)?;
+            file.seek(std::io::SeekFrom::Start(offset))?;
+            let mut out = Vec::new();
+            file.take(limit as u64).read_to_end(&mut out)?;
+            Ok(out)
+        }
+
+        /// `(name, is_dir, size)` per entry, from `lstat`: a symlink entry is listed, never followed.
+        pub(super) fn list(root: &Path, names: &[String]) -> Result<Vec<(String, bool, u64)>> {
+            let dir = walk(open_root(root)?, names, false)?;
+            let mut out = Vec::new();
+            for entry in fs::Dir::read_from(&dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name == c"." || name == c".." {
+                    continue;
+                }
+                // An entry removed between readdir and lstat is skipped, as `ls` would.
+                let Ok(st) = fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                    continue;
+                };
+                out.push((
+                    name.to_string_lossy().into_owned(),
+                    file_type(&st) == FileType::Directory,
+                    u64::try_from(st.st_size).unwrap_or(0),
+                ));
+            }
+            Ok(out)
+        }
+
+        pub(super) fn write(root: &Path, names: &[String], data: &[u8]) -> Result<()> {
+            let (dir, leaf) = parent(root, names, true)?;
+            let fd = fs::openat(
+                &dir,
+                leaf,
+                OFlags::WRONLY
+                    | OFlags::CREATE
+                    | OFlags::TRUNC
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC
+                    | OFlags::NONBLOCK,
+                Mode::from_raw_mode(0o666),
+            )
+            .map_err(|e| refuse(&dir, leaf, e))?;
+            anyhow::ensure!(
+                file_type(&fs::fstat(&fd)?) == FileType::RegularFile,
+                "disk: {leaf:?} is not a regular file"
+            );
+            std::fs::File::from(fd).write_all(data)?;
+            Ok(())
+        }
+
+        pub(super) fn mkdir(root: &Path, names: &[String]) -> Result<()> {
+            walk(open_root(root)?, names, true).map(drop)
+        }
+
+        /// Remove the leaf. A symlink is unlinked itself (its target is never touched); a directory
+        /// is emptied through fds opened `O_NOFOLLOW`, never by re-resolving a path.
+        pub(super) fn remove(root: &Path, names: &[String], recursive: bool) -> Result<()> {
+            anyhow::ensure!(!names.is_empty(), "refusing to remove the resource root");
+            let (dir, leaf) = parent(root, names, false)?;
+            let leaf = CString::new(leaf)?;
+            remove_at(&dir, &leaf, recursive)
+        }
+
+        fn remove_at(dir: &OwnedFd, name: &CStr, recursive: bool) -> Result<()> {
+            let st = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if file_type(&st) != FileType::Directory {
+                return Ok(fs::unlinkat(dir, name, AtFlags::empty())?);
+            }
+            if recursive {
+                let sub = fs::openat(dir, name, dir_flags(), Mode::empty())?;
+                let mut children = Vec::new();
+                for entry in fs::Dir::read_from(&sub)? {
+                    let entry = entry?;
+                    let child = entry.file_name();
+                    if child != c"." && child != c".." {
+                        children.push(child.to_owned());
+                    }
+                }
+                for child in &children {
+                    remove_at(&sub, child, true)?;
+                }
+            }
+            Ok(fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?)
+        }
+
+        /// `renameat` between the two parents' fds: a symlink is moved as a link, never followed.
+        pub(super) fn rename(root: &Path, from: &[String], to: &[String]) -> Result<()> {
+            let (src, a) = parent(root, from, false)?;
+            let (dst, b) = parent(root, to, true)?;
+            Ok(fs::renameat(&src, a, &dst, b)?)
+        }
+    }
+
+    /// Without `openat`/`O_NOFOLLOW` this resource cannot hold its containment promise, so it
+    /// refuses rather than fall back to a check-then-open that a swapped symlink defeats.
+    #[cfg(not(unix))]
+    mod jail {
+        use crate::Result;
+        use std::path::Path;
+        fn unsupported<T>() -> Result<T> {
+            anyhow::bail!("disk: DiskResource containment needs openat/O_NOFOLLOW (unix only)")
+        }
+        pub(super) fn stat(_: &Path, _: &[String]) -> Result<(bool, u64, Option<String>)> {
+            unsupported()
+        }
+        pub(super) fn read(_: &Path, _: &[String]) -> Result<Vec<u8>> {
+            unsupported()
+        }
+        pub(super) fn read_page(_: &Path, _: &[String], _: u64, _: usize) -> Result<Vec<u8>> {
+            unsupported()
+        }
+        pub(super) fn list(_: &Path, _: &[String]) -> Result<Vec<(String, bool, u64)>> {
+            unsupported()
+        }
+        pub(super) fn write(_: &Path, _: &[String], _: &[u8]) -> Result<()> {
+            unsupported()
+        }
+        pub(super) fn mkdir(_: &Path, _: &[String]) -> Result<()> {
+            unsupported()
+        }
+        pub(super) fn remove(_: &Path, _: &[String], _: bool) -> Result<()> {
+            unsupported()
+        }
+        pub(super) fn rename(_: &Path, _: &[String], _: &[String]) -> Result<()> {
+            unsupported()
         }
     }
 
@@ -382,23 +674,21 @@ mod disk {
         }
 
         async fn stat(&self, p: &VPath, _c: &Caller) -> Result<Metadata> {
-            let h = self.host(p);
-            let meta = tokio::fs::metadata(&h).await?;
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| format!("{}", d.as_secs())); // TODO: RFC-3339
+            let names = Self::names(p)?;
+            let (is_dir, size, modified) = self.jailed(move |r| jail::stat(r, &names)).await?;
             Ok(Metadata {
                 path: p.clone(),
-                kind: Self::kind_of(&meta),
-                size: Some(meta.len()),
-                modified,
+                kind: kind(is_dir),
+                size: Some(size),
+                modified, // TODO: RFC-3339
                 content_type: None,
             })
         }
         async fn read(&self, p: &VPath, _c: &Caller) -> Result<Bytes> {
-            Ok(Bytes::from(tokio::fs::read(self.host(p)).await?))
+            let names = Self::names(p)?;
+            Ok(Bytes::from(
+                self.jailed(move |r| jail::read(r, &names)).await?,
+            ))
         }
         async fn read_page(
             &self,
@@ -407,61 +697,40 @@ mod disk {
             offset: u64,
             limit: usize,
         ) -> Result<Bytes> {
-            use tokio::io::{AsyncReadExt, AsyncSeekExt};
-            let mut file = tokio::fs::File::open(self.host(p)).await?;
-            anyhow::ensure!(file.metadata().await?.is_file(), "expected a regular file");
-            file.seek(std::io::SeekFrom::Start(offset)).await?;
-            let mut page = Vec::new();
-            file.take(limit as u64).read_to_end(&mut page).await?;
-            Ok(Bytes::from(page))
+            let names = Self::names(p)?;
+            Ok(Bytes::from(
+                self.jailed(move |r| jail::read_page(r, &names, offset, limit))
+                    .await?,
+            ))
         }
         async fn list(&self, p: &VPath, _c: &Caller) -> Result<Vec<DirEntry>> {
-            let mut rd = tokio::fs::read_dir(self.host(p)).await?;
-            let mut out = Vec::new();
-            while let Some(e) = rd.next_entry().await? {
-                let meta = e.metadata().await?;
-                out.push(DirEntry {
-                    name: e.file_name().to_string_lossy().into_owned(),
-                    kind: Self::kind_of(&meta),
-                    size: Some(meta.len()),
-                });
-            }
-            Ok(out)
+            let names = Self::names(p)?;
+            let entries = self.jailed(move |r| jail::list(r, &names)).await?;
+            Ok(entries
+                .into_iter()
+                .map(|(name, is_dir, size)| DirEntry {
+                    name,
+                    kind: kind(is_dir),
+                    size: Some(size),
+                })
+                .collect())
         }
         async fn write(&self, p: &VPath, data: Bytes, _c: &Caller) -> Result<()> {
-            let h = self.host(p);
-            if let Some(parent) = h.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            tokio::fs::write(&h, &data).await?;
-            Ok(())
+            let names = Self::names(p)?;
+            self.jailed(move |r| jail::write(r, &names, &data)).await
         }
         async fn mkdir(&self, p: &VPath, _c: &Caller) -> Result<()> {
-            Ok(tokio::fs::create_dir_all(self.host(p)).await?)
+            let names = Self::names(p)?;
+            self.jailed(move |r| jail::mkdir(r, &names)).await
         }
         async fn remove(&self, p: &VPath, recursive: bool, _c: &Caller) -> Result<()> {
-            let h = self.host(p);
-            if h == self.root || h == Path::new("") {
-                anyhow::bail!("refusing to remove the resource root");
-            }
-            let meta = tokio::fs::metadata(&h).await?;
-            if meta.is_dir() {
-                if recursive {
-                    tokio::fs::remove_dir_all(&h).await?;
-                } else {
-                    tokio::fs::remove_dir(&h).await?;
-                }
-            } else {
-                tokio::fs::remove_file(&h).await?;
-            }
-            Ok(())
+            let names = Self::names(p)?;
+            self.jailed(move |r| jail::remove(r, &names, recursive))
+                .await
         }
         async fn rename(&self, from: &VPath, to: &VPath, _c: &Caller) -> Result<()> {
-            let dst = self.host(to);
-            if let Some(parent) = dst.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            Ok(tokio::fs::rename(self.host(from), dst).await?)
+            let (from, to) = (Self::names(from)?, Self::names(to)?);
+            self.jailed(move |r| jail::rename(r, &from, &to)).await
         }
     }
 }

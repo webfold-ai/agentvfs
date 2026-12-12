@@ -31,10 +31,14 @@ transport = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 object_store = { workspace = true, optional = true }
 
+# DiskResource containment: fd-anchored openat/O_NOFOLLOW walk (safe API; the crate denies unsafe).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"], optional = true }
+
 [features]
 default = ["disk"]
 native-history = ["dep:iotadb-native", "dep:fs2"] # real caller-owned Lorelake/codeface restore points
-disk = []                       # the local-dir Resource (real)
+disk = ["dep:rustix"]           # the local-dir Resource (real; openat/O_NOFOLLOW containment)
 local_sessions = []             # read-only local Claude/Codex JSONL views; no network
 s3 = ["dep:object_store"]                # S3-compatible Resource (RustFS/R2/Wasabi/SeaweedFS/AWS) — real
 github = ["dep:transport"]      # mount a repo's tree as files — stub
